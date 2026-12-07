@@ -56,6 +56,67 @@ func loopbackHost(host string) bool {
 	return strings.HasPrefix(host, "127.")
 }
 
+// BestMirror pings every mirror of the named tool in parallel, returns the
+// one with the lowest latency (excluding failures). If none is reachable it
+// returns an error. If the tool needs root and we are not root, it returns
+// an error explaining that.
+// bestMirror pings all mirrors of the tool and returns the fastest one.
+func (t Tool) bestMirror() (Mirror, error) {
+	if t.NeedsRoot && !IsRoot() {
+		return Mirror{}, fmt.Errorf("%s needs root — re-run with sudo", t.Name)
+	}
+	if len(t.Mirrors) == 0 {
+		return Mirror{}, fmt.Errorf("%s has no mirrors", t.Name)
+	}
+	type r struct {
+		idx int
+		d   time.Duration
+		err error
+	}
+	ch := make(chan r, len(t.Mirrors))
+	for i, mr := range t.Mirrors {
+		go func(i int, u string) {
+			d, err := Ping(u)
+			ch <- r{i, d, err}
+		}(i, mr.URL)
+	}
+	best := -1
+	var bestD time.Duration
+	for range t.Mirrors {
+		rr := <-ch
+		if rr.err != nil {
+			continue
+		}
+		if best == -1 || rr.d < bestD {
+			best, bestD = rr.idx, rr.d
+		}
+	}
+	if best == -1 {
+		return Mirror{}, fmt.Errorf("no mirror reachable for %s", t.Name)
+	}
+	return t.Mirrors[best], nil
+}
+
+// BestMirror pings every mirror of the named tool in parallel and returns the
+// one with the lowest latency. Use ToolByName for the tool lookup.
+func BestMirror(toolName string) (Mirror, error) {
+	t, err := ToolByName(toolName)
+	if err != nil {
+		return Mirror{}, err
+	}
+	return t.bestMirror()
+}
+
+// ToolByName returns the tool with the given name (including custom mirrors).
+func ToolByName(name string) (Tool, error) {
+	for _, t := range Tools() {
+		if t.Name == name {
+			return t, nil
+		}
+	}
+	return Tool{}, fmt.Errorf("tool %q not found", name)
+}
+
 // ActiveProxy returns the proxy URL that net/http semantics would use for the
 // given mirror URL per HTTP(S)_PROXY / NO_PROXY environment variables, or ""
 // if the request would go direct.
