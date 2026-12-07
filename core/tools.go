@@ -51,6 +51,10 @@ func pypiTool() Tool {
 			Mirror{Name: "USTC", URL: "https://mirrors.ustc.edu.cn/pypi/simple/"},
 			Mirror{Name: "NetEase 163", URL: "https://mirrors.163.com/pypi/simple/"},
 			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/pypi/simple"},
+			Mirror{Name: "Shecan (Iran)", URL: "https://mirror-pypi.pkg.shecan.ir/simple/"},
+			Mirror{Name: "Runflare (Iran)", URL: "https://mirror-pypi.runflare.com/simple"},
+			Mirror{Name: "Pardisco (Iran)", URL: "https://mirrors.pardisco.co/pip/simple/"},
+			Mirror{Name: "Parspack (Iran)", URL: "https://mirror.abrha.net/repository/pypi/simple"},
 		},
 		Current: func() (string, error) {
 			if out, err := sh("pip", "config", "get", "global.index-url"); err == nil && out != "" {
@@ -107,6 +111,9 @@ func npmTool() Tool {
 			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/npm/"},
 			Mirror{Name: "Tsinghua TUNA", URL: "https://mirrors.tuna.tsinghua.edu.cn/npm/"},
 			Mirror{Name: "Tencent Cloud", URL: "https://mirrors.cloud.tencent.com/npm/"},
+			Mirror{Name: "Shecan (Iran)", URL: "https://mirror-npm.pkg.shecan.ir/"},
+			Mirror{Name: "Runflare (Iran)", URL: "https://mirror-npm.runflare.com/"},
+			Mirror{Name: "Pardisco (Iran)", URL: "https://mirrors.pardisco.co/npm"},
 		},
 		Current: func() (string, error) {
 			out, err := sh("npm", "config", "get", "registry")
@@ -304,6 +311,10 @@ func dockerTool() Tool {
 			Mirror{Name: "USTC", URL: "https://docker.mirrors.ustc.edu.cn"},
 			Mirror{Name: "Tencent Cloud", URL: "https://mirror.ccs.tencentyun.com"},
 			Mirror{Name: "NetEase 163", URL: "https://hub-mirror.c.163.com"},
+			Mirror{Name: "Shecan (Iran)", URL: "https://mirror-docker.pkg.shecan.ir/"},
+			Mirror{Name: "Runflare (Iran)", URL: "https://mirror-docker.runflare.com"},
+			Mirror{Name: "Pardisco (Iran)", URL: "https://mirrors.pardisco.co"},
+			Mirror{Name: "ArvanCloud (Iran)", URL: "https://docker.arvancloud.ir/"},
 		},
 		Current: func() (string, error) {
 			var m map[string]any
@@ -362,6 +373,7 @@ func composerTool() Tool {
 			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/composer/"},
 			Mirror{Name: "Tencent Cloud", URL: "https://mirrors.cloud.tencent.com/composer/"},
 			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/php/"},
+			Mirror{Name: "Runflare (Iran)", URL: "https://mirror-composer.runflare.com"},
 		},
 		Current: func() (string, error) {
 			if out, err := sh("composer", "config", "-g", "repo.packagist.url"); err == nil && out != "" {
@@ -438,6 +450,8 @@ func goTool() Tool {
 			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/goproxy/,direct"},
 			Mirror{Name: "Tencent Cloud", URL: "https://mirrors.cloud.tencent.com/goproxy/,direct"},
 			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/goproxy/,direct"},
+			Mirror{Name: "Shecan (Iran)", URL: "https://mirror-go.pkg.shecan.ir/,direct"},
+			Mirror{Name: "Pardisco (Iran)", URL: "https://mirrors.pardisco.co/go"},
 		},
 		Current: func() (string, error) {
 			out, err := sh("go", "env", "GOPROXY")
