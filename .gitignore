@@ -1,0 +1,5 @@
+# built binary
+/miro
+
+# local config (never commit user mirrors)
+~/.config/miro/

@@ -1,0 +1,636 @@
+package core
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+)
+
+// Tools returns the full list of supported package managers, including any
+// user-added mirrors loaded from disk.
+func Tools() []Tool {
+	tools := []Tool{
+		pypiTool(),
+		npmTool(),
+		npxTool(),
+		bunTool(),
+		cargoTool(),
+		dockerTool(),
+		composerTool(),
+		goTool(),
+		aptTool(),
+		uvTool(),
+		condaTool(),
+		mambaTool(),
+		micromambaTool(),
+	}
+	custom := LoadCustomMirrors()
+	for i := range tools {
+		if adds, ok := custom[tools[i].Name]; ok {
+			for _, a := range adds {
+				a.Custom = true
+				tools[i].Mirrors = append(tools[i].Mirrors, a)
+			}
+		}
+	}
+	return tools
+}
+
+// ---- PyPI ----
+
+func pypiTool() Tool {
+	return Tool{
+		Name: "pypi",
+		Desc: "Python package index (pip)",
+		Mirrors: []Mirror{
+			Mirror{Name: "Tsinghua TUNA", URL: "https://pypi.tuna.tsinghua.edu.cn/simple"},
+			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/pypi/simple/"},
+			Mirror{Name: "USTC", URL: "https://mirrors.ustc.edu.cn/pypi/simple/"},
+			Mirror{Name: "NetEase 163", URL: "https://mirrors.163.com/pypi/simple/"},
+			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/pypi/simple"},
+		},
+		Current: func() (string, error) {
+			if out, err := sh("pip", "config", "get", "global.index-url"); err == nil && out != "" {
+				return out, nil
+			}
+			for _, p := range []string{
+				filepath.Join(home(), ".config", "pip", "pip.conf"),
+				filepath.Join(home(), ".pip", "pip.conf"),
+			} {
+				if s, err := iniGet(p, "global", "index-url"); err == nil && s != "" {
+					return s, nil
+				}
+			}
+			return "", fmt.Errorf("default (https://pypi.org/simple)")
+		},
+		Apply: func(url string) (string, error) {
+			if _, err := sh("pip", "config", "set", "global.index-url", url); err == nil {
+				return "pip config set global.index-url " + url, nil
+			}
+			p := filepath.Join(home(), ".config", "pip", "pip.conf")
+			if err := iniSet(p, "global", "index-url", url); err != nil {
+				return "", err
+			}
+			return "wrote " + p, nil
+		},
+		Unset: func() (string, error) {
+			if _, err := sh("pip", "config", "unset", "global.index-url"); err == nil {
+				return "pip config unset global.index-url", nil
+			}
+			for _, p := range []string{
+				filepath.Join(home(), ".config", "pip", "pip.conf"),
+				filepath.Join(home(), ".pip", "pip.conf"),
+			} {
+				if s, err := iniUnset(p, "global", "index-url"); err == nil {
+					if err := writeFile(p, s); err != nil {
+						return "", err
+					}
+					return "wrote " + p, nil
+				}
+			}
+			return "", fmt.Errorf("nothing to unset")
+		},
+	}
+}
+
+// ---- npm ----
+
+func npmTool() Tool {
+	return Tool{
+		Name: "npm",
+		Desc: "Node.js package registry",
+		Mirrors: []Mirror{
+			Mirror{Name: "npmmirror (Taobao)", URL: "https://registry.npmmirror.com"},
+			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/npm/"},
+			Mirror{Name: "Tsinghua TUNA", URL: "https://mirrors.tuna.tsinghua.edu.cn/npm/"},
+			Mirror{Name: "Tencent Cloud", URL: "https://mirrors.cloud.tencent.com/npm/"},
+		},
+		Current: func() (string, error) {
+			out, err := sh("npm", "config", "get", "registry")
+			if err != nil || out == "" {
+				return "", fmt.Errorf("default (https://registry.npmjs.org)")
+			}
+			return out, nil
+		},
+		Apply: func(url string) (string, error) {
+			if _, err := sh("npm", "config", "set", "registry", url); err != nil {
+				return "", err
+			}
+			return "npm config set registry " + url, nil
+		},
+		Unset: func() (string, error) {
+			if _, err := sh("npm", "config", "delete", "registry"); err != nil {
+				return "", err
+			}
+			return "npm config delete registry", nil
+		},
+	}
+}
+
+// ---- npx (shares npm's registry) ----
+
+func npxTool() Tool {
+	return Tool{
+		Name: "npx",
+		Desc: "npx uses the npm registry",
+		Mirrors: npmTool().Mirrors,
+		Current: func() (string, error) {
+			out, err := sh("npm", "config", "get", "registry")
+			if err != nil || out == "" {
+				return "", fmt.Errorf("default (https://registry.npmjs.org)")
+			}
+			return out, nil
+		},
+		Apply: func(url string) (string, error) {
+			if _, err := sh("npm", "config", "set", "registry", url); err != nil {
+				return "", err
+			}
+			return "npm config set registry " + url + "  (npx uses the same registry)", nil
+		},
+		Unset: func() (string, error) {
+			if _, err := sh("npm", "config", "delete", "registry"); err != nil {
+				return "", err
+			}
+			return "npm config delete registry  (npx uses the same registry)", nil
+		},
+	}
+}
+
+// ---- bun ----
+
+func bunTool() Tool {
+	cfg := filepath.Join(home(), ".bunfig.toml")
+	return Tool{
+		Name: "bun",
+		Desc: "Bun package registry (~/.bunfig.toml)",
+		Mirrors: []Mirror{
+			Mirror{Name: "npmmirror (Taobao)", URL: "https://registry.npmmirror.com"},
+			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/npm/"},
+			Mirror{Name: "Tsinghua TUNA", URL: "https://mirrors.tuna.tsinghua.edu.cn/npm/"},
+		},
+		Current: func() (string, error) {
+			data, err := readFile(cfg)
+			if err != nil {
+				return "", fmt.Errorf("default (https://registry.npmjs.org)")
+			}
+			for _, line := range strings.Split(data, "\n") {
+				if strings.HasPrefix(strings.TrimSpace(line), "registry") &&
+					strings.Contains(line, "=") && !strings.Contains(line, "#") {
+					parts := strings.SplitN(line, "=", 2)
+					v := strings.Trim(strings.TrimSpace(parts[1]), `"'`)
+					if v != "" {
+						return v, nil
+					}
+				}
+			}
+			return "", fmt.Errorf("default (https://registry.npmjs.org)")
+		},
+		Apply: func(url string) (string, error) {
+			data, _ := readFile(cfg)
+			var lines []string
+			replaced := false
+			for _, line := range strings.Split(data, "\n") {
+				t := strings.TrimSpace(line)
+				if strings.HasPrefix(t, "registry") && strings.Contains(line, "=") && !strings.Contains(line, "#") {
+					lines = append(lines, "registry = \""+url+"\"")
+					replaced = true
+					continue
+				}
+				lines = append(lines, line)
+			}
+			if !replaced {
+				if len(strings.TrimSpace(data)) > 0 {
+					lines = append(lines, "")
+				}
+				lines = append(lines, "[install]", "registry = \""+url+"\"")
+			}
+			if err := writeFile(cfg, strings.Join(lines, "\n")); err != nil {
+				return "", err
+			}
+			return "wrote " + cfg, nil
+		},
+		Unset: func() (string, error) {
+			data, _ := readFile(cfg)
+			var out []string
+			removed := false
+			for _, line := range strings.Split(data, "\n") {
+				t := strings.TrimSpace(line)
+				if strings.HasPrefix(t, "registry") && strings.Contains(line, "=") && !strings.Contains(line, "#") {
+					removed = true
+					continue
+				}
+				out = append(out, line)
+			}
+			if !removed {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			if err := writeFile(cfg, strings.Join(out, "\n")); err != nil {
+				return "", err
+			}
+			return "wrote " + cfg, nil
+		},
+	}
+}
+
+// ---- cargo (rust) ----
+
+func cargoTool() Tool {
+	cfg := filepath.Join(home(), ".cargo", "config.toml")
+	return Tool{
+		Name: "cargo",
+		Desc: "Rust crate registry (~/.cargo/config.toml)",
+		Mirrors: []Mirror{
+			Mirror{Name: "USTC", URL: "https://mirrors.ustc.edu.cn/crates.io-index/"},
+			Mirror{Name: "Tsinghua TUNA", URL: "https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"},
+			Mirror{Name: "Rust China (rsproxy)", URL: "https://rsproxy.cn/index"},
+			Mirror{Name: "SJTU", URL: "https://mirrors.sjtug.sjtu.edu.cn/crates.io-index/"},
+		},
+		Current: func() (string, error) {
+			data, err := readFile(cfg)
+			if err != nil {
+				return "", fmt.Errorf("default (https://index.crates.io)")
+			}
+			re := regexp.MustCompile(`(?m)^\s*registry\s*=\s*"([^"]+)"`)
+			if m := re.FindStringSubmatch(data); m != nil {
+				return m[1], nil
+			}
+			return "", fmt.Errorf("default (https://index.crates.io)")
+		},
+		Apply: func(url string) (string, error) {
+			registry := url
+			if strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "sparse+") {
+				registry = "sparse+" + url
+			}
+			repl := map[string]string{
+				"[source.crates-io]": "replace-with = \"mirror\"",
+				"[source.mirror]":    "registry = \"" + registry + "\"",
+			}
+			data, _ := readFile(cfg)
+			if strings.TrimSpace(data) == "" {
+				data = "[source.crates-io]\n"
+			}
+			out := replaceTomlSections(data, repl)
+			if err := writeFile(cfg, out); err != nil {
+				return "", err
+			}
+			return "wrote crate registry -> " + registry, nil
+		},
+		Unset: func() (string, error) {
+			data, _ := readFile(cfg)
+			out := removeTomlSections(data, "[source.crates-io]", "[source.mirror]")
+			if out == data {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			if err := writeFile(cfg, out); err != nil {
+				return "", err
+			}
+			return "wrote " + cfg, nil
+		},
+	}
+}
+
+// ---- docker ----
+
+func dockerTool() Tool {
+	cfg := "/etc/docker/daemon.json"
+	return Tool{
+		Name:       "docker",
+		Desc:       "Docker daemon registry-mirrors (/etc/docker/daemon.json)",
+		NeedsRoot: true,
+		Mirrors: []Mirror{
+			Mirror{Name: "USTC", URL: "https://docker.mirrors.ustc.edu.cn"},
+			Mirror{Name: "Tencent Cloud", URL: "https://mirror.ccs.tencentyun.com"},
+			Mirror{Name: "NetEase 163", URL: "https://hub-mirror.c.163.com"},
+		},
+		Current: func() (string, error) {
+			var m map[string]any
+			if err := readJSON(cfg, &m); err != nil {
+				return "", fmt.Errorf("unset or no daemon.json")
+			}
+			if arr, ok := m["registry-mirrors"].([]any); ok && len(arr) > 0 {
+				if s, ok := arr[0].(string); ok {
+					return s, nil
+				}
+			}
+			return "", fmt.Errorf("unset")
+		},
+		Apply: func(url string) (string, error) {
+			var m map[string]any
+			if err := readJSON(cfg, &m); err != nil {
+				m = map[string]any{}
+			}
+			m["registry-mirrors"] = []string{url}
+			if err := writeJSON(cfg, m); err != nil {
+				if os.IsPermission(err) {
+					return "", fmt.Errorf("permission denied writing %s — run with sudo and restart docker", cfg)
+				}
+				return "", err
+			}
+			return "wrote " + cfg + " (restart docker: systemctl restart docker)", nil
+		},
+		Unset: func() (string, error) {
+			var m map[string]any
+			if err := readJSON(cfg, &m); err != nil {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			if _, ok := m["registry-mirrors"]; !ok {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			delete(m, "registry-mirrors")
+			if err := writeJSON(cfg, m); err != nil {
+				if os.IsPermission(err) {
+					return "", fmt.Errorf("permission denied writing %s — run with sudo", cfg)
+				}
+				return "", err
+			}
+			return "wrote " + cfg + " (restart docker: systemctl restart docker)", nil
+		},
+	}
+}
+
+// ---- composer (php) ----
+
+func composerTool() Tool {
+	cfg := filepath.Join(home(), ".config", "composer", "config.json")
+	return Tool{
+		Name: "composer",
+		Desc: "PHP Composer Packagist mirror",
+		Mirrors: []Mirror{
+			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/composer/"},
+			Mirror{Name: "Tencent Cloud", URL: "https://mirrors.cloud.tencent.com/composer/"},
+			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/php/"},
+		},
+		Current: func() (string, error) {
+			if out, err := sh("composer", "config", "-g", "repo.packagist.url"); err == nil && out != "" {
+				return out, nil
+			}
+			var m map[string]any
+			if err := readJSON(cfg, &m); err == nil {
+				if repos, ok := m["repos"].(map[string]any); ok {
+					if p, ok := repos["packagist"].(map[string]any); ok {
+						if u, ok := p["url"].(string); ok && u != "" {
+							return u, nil
+						}
+					}
+				}
+			}
+			return "", fmt.Errorf("default (https://repo.packagist.org)")
+		},
+		Apply: func(url string) (string, error) {
+			if _, err := sh("composer", "config", "-g", "repo.packagist", "composer", url); err == nil {
+				return "composer config -g repo.packagist composer " + url, nil
+			}
+			var m map[string]any
+			if err := readJSON(cfg, &m); err != nil {
+				m = map[string]any{}
+			}
+			repos, _ := m["repos"].(map[string]any)
+			if repos == nil {
+				repos = map[string]any{}
+			}
+			repos["packagist"] = map[string]any{"type": "composer", "url": url}
+			m["repos"] = repos
+			if err := writeJSON(cfg, m); err != nil {
+				return "", err
+			}
+			return "wrote " + cfg, nil
+		},
+		Unset: func() (string, error) {
+			if _, err := sh("composer", "config", "-g", "--unset", "repo.packagist"); err == nil {
+				return "composer config -g --unset repo.packagist", nil
+			}
+			var m map[string]any
+			if err := readJSON(cfg, &m); err != nil {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			repos, _ := m["repos"].(map[string]any)
+			if repos == nil {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			if _, ok := repos["packagist"]; !ok {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			delete(repos, "packagist")
+			if len(repos) == 0 {
+				delete(m, "repos")
+			} else {
+				m["repos"] = repos
+			}
+			if err := writeJSON(cfg, m); err != nil {
+				return "", err
+			}
+			return "wrote " + cfg, nil
+		},
+	}
+}
+
+// ---- go ----
+
+func goTool() Tool {
+	return Tool{
+		Name: "go",
+		Desc: "Go module proxy (GOPROXY)",
+		Mirrors: []Mirror{
+			Mirror{Name: "goproxy.cn (Qiniu)", URL: "https://goproxy.cn,direct"},
+			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/goproxy/,direct"},
+			Mirror{Name: "Tencent Cloud", URL: "https://mirrors.cloud.tencent.com/goproxy/,direct"},
+			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/goproxy/,direct"},
+		},
+		Current: func() (string, error) {
+			out, err := sh("go", "env", "GOPROXY")
+			if err != nil || out == "" {
+				return "", fmt.Errorf("default (https://proxy.golang.org,direct)")
+			}
+			return out, nil
+		},
+		Apply: func(url string) (string, error) {
+			if _, err := sh("go", "env", "-w", "GOPROXY="+url); err != nil {
+				return "", err
+			}
+			return "go env -w GOPROXY=" + url, nil
+		},
+		Unset: func() (string, error) {
+			if _, err := sh("go", "env", "-u", "GOPROXY"); err != nil {
+				return "", err
+			}
+			return "go env -u GOPROXY", nil
+		},
+	}
+}
+
+// ---- apt ----
+
+func aptTool() Tool {
+	return Tool{
+		Name:       "apt",
+		Desc:       "APT sources list (per-distro)",
+		NeedsRoot: true,
+		Mirrors: []Mirror{
+			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/ubuntu/"},
+			Mirror{Name: "USTC", URL: "https://mirrors.ustc.edu.cn/ubuntu/"},
+			Mirror{Name: "Tsinghua TUNA", URL: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/"},
+			Mirror{Name: "Tencent Cloud", URL: "https://mirrors.cloud.tencent.com/ubuntu/"},
+		},
+		Current: func() (string, error) {
+			host := defaultMirrorHost()
+			if host != "" {
+				return host, nil
+			}
+			return "", fmt.Errorf("no known mirror found in sources")
+		},
+		Apply: func(url string) (string, error) {
+			id, codename := distroInfo()
+			if codename == "" {
+				return "", fmt.Errorf("could not read VERSION_CODENAME from /etc/os-release")
+			}
+			base := urlTrimSlash(url)
+			if id == "debian" {
+				base = strings.Replace(base, "/ubuntu", "/debian", 1)
+				if !strings.Contains(base, "/debian") {
+					base += "/debian"
+				}
+			}
+			var lines string
+			if id == "debian" {
+				lines = "deb " + base + " " + codename + " main contrib non-free\n" +
+					"deb-src " + base + " " + codename + " main contrib non-free\n"
+			} else {
+				lines = "deb " + base + " " + codename + " main restricted universe multiverse\n" +
+					"deb-src " + base + " " + codename + " main restricted universe multiverse\n"
+			}
+			target := "/etc/apt/sources.list.d/mirror.list"
+			if err := writeFile(target, lines); err != nil {
+				if os.IsPermission(err) {
+					return "", fmt.Errorf("permission denied writing %s — run with sudo", target)
+				}
+				return "", err
+			}
+			return "wrote " + target + "\n" + strings.TrimSpace(lines), nil
+		},
+		Unset: func() (string, error) {
+			target := "/etc/apt/sources.list.d/mirror.list"
+			if err := os.Remove(target); err != nil {
+				if os.IsNotExist(err) {
+					return "", fmt.Errorf("nothing to unset")
+				}
+				if os.IsPermission(err) {
+					return "", fmt.Errorf("permission denied removing %s — run with sudo", target)
+				}
+				return "", err
+			}
+			return "removed " + target, nil
+		},
+	}
+}
+
+func distroInfo() (id, codename string) {
+	data, err := readFile("/etc/os-release")
+	if err != nil {
+		return "", ""
+	}
+	for _, line := range strings.Split(data, "\n") {
+		if strings.HasPrefix(line, "ID=") {
+			id = strings.Trim(strings.TrimPrefix(line, "ID="), `"`)
+		}
+		if strings.HasPrefix(line, "VERSION_CODENAME=") {
+			codename = strings.Trim(strings.TrimPrefix(line, "VERSION_CODENAME="), `"`)
+		}
+	}
+	return id, codename
+}
+
+func defaultMirrorHost() string {
+	known := map[string]string{
+		"mirrors.aliyun.com":                "https://mirrors.aliyun.com",
+		"mirrors.ustc.edu.cn":               "https://mirrors.ustc.edu.cn",
+		"mirrors.tuna.tsinghua.edu.cn":      "https://mirrors.tuna.tsinghua.edu.cn",
+		"mirrors.cloud.tencent.com":         "https://mirrors.cloud.tencent.com",
+		"repo.huaweicloud.com":              "https://repo.huaweicloud.com",
+		"mirrors.aliyun.com/ubuntu":         "https://mirrors.aliyun.com/ubuntu/",
+		"mirrors.ustc.edu.cn/ubuntu":        "https://mirrors.ustc.edu.cn/ubuntu/",
+		"mirrors.tuna.tsinghua.edu.cn/ubuntu": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/",
+	}
+	paths := []string{"/etc/apt/sources.list"}
+	entries, err := os.ReadDir("/etc/apt/sources.list.d")
+	if err == nil {
+		for _, e := range entries {
+			if !e.IsDir() {
+				paths = append(paths, filepath.Join("/etc/apt/sources.list.d", e.Name()))
+			}
+		}
+	}
+	for _, p := range paths {
+		data, err := readFile(p)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(data, "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "deb ") && !strings.HasPrefix(line, "deb\t") {
+				continue
+			}
+			parts := strings.Fields(line)
+			if len(parts) >= 2 {
+				for pat, label := range known {
+					if strings.Contains(parts[1], pat) {
+						return label
+					}
+				}
+				return parts[1]
+			}
+		}
+	}
+	return ""
+}
+
+// ---- uv ----
+
+func uvTool() Tool {
+	cfg := filepath.Join(home(), ".config", "uv", "uv.toml")
+	return Tool{
+		Name: "uv",
+		Desc: "uv (python) default index",
+		Mirrors: []Mirror{
+			Mirror{Name: "Tsinghua TUNA", URL: "https://pypi.tuna.tsinghua.edu.cn/simple"},
+			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/pypi/simple/"},
+			Mirror{Name: "USTC", URL: "https://mirrors.ustc.edu.cn/pypi/simple/"},
+			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/pypi/simple"},
+		},
+		Current: func() (string, error) {
+			if out, err := sh("uv", "config", "get", "index-url"); err == nil && out != "" {
+				return out, nil
+			}
+			if s, err := iniGet(cfg, "global", "index-url"); err == nil && s != "" {
+				return s, nil
+			}
+			return "", fmt.Errorf("default (https://pypi.org/simple)")
+		},
+		Apply: func(url string) (string, error) {
+			if _, err := sh("uv", "config", "set", "index-url", url); err == nil {
+				return "uv config set index-url " + url, nil
+			}
+			if err := iniSet(cfg, "global", "index-url", url); err != nil {
+				return "", err
+			}
+			return "wrote " + cfg, nil
+		},
+		Unset: func() (string, error) {
+			if _, err := sh("uv", "config", "unset", "index-url"); err == nil {
+				return "uv config unset index-url", nil
+			}
+			if s, err := iniUnset(cfg, "global", "index-url"); err == nil {
+				if err := writeFile(cfg, s); err != nil {
+					return "", err
+				}
+				return "wrote " + cfg, nil
+			}
+			return "", fmt.Errorf("nothing to unset")
+		},
+	}
+}
+
+// avoid unused import warnings on some build tags
+var _ = runtime.GOOS

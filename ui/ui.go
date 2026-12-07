@@ -1,0 +1,573 @@
+// Package ui implements the Bubble Tea TUI.
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"miro/core"
+)
+
+type mode int
+
+const (
+	modeList mode = iota
+	modeDetail
+	modeInput
+)
+
+type pingState struct {
+	mirror core.Mirror
+	d      time.Duration
+	err    error
+	done   bool
+}
+
+type Model struct {
+	mode mode
+	tools []core.Tool
+
+	// list
+	cursor   int
+	currents []string // parallel to tools; initially nil while loading
+
+	// detail
+	toolIdx int
+	sel     int
+	current  string
+	pings   []pingState
+	busy    string
+	status  string
+
+	// input
+	label      string
+	input      string
+	addName    string
+	inputKind  int // 0 = add mirror, 1 = custom URL
+	inputStage int // add-mirror stage: 0 name, 1 URL
+
+	// pending commands (gathered in Update)
+	pending tea.Cmd
+	cmds   []tea.Cmd
+
+	width, height int
+
+	// proxy is the proxy the ping traffic would route through ("" if direct)
+	proxy string
+}
+
+var (
+	styleTitle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("212"))
+	styleAccent = lipgloss.NewStyle().Foreground(lipgloss.Color("87"))
+	styleDim    = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+	styleOK     = lipgloss.NewStyle().Foreground(lipgloss.Color("114"))
+	styleErr    = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	styleWarn   = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
+	styleHelp   = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	styleRow    = lipgloss.NewStyle().Padding(0, 1)
+	styleSel    = lipgloss.NewStyle().Background(lipgloss.Color("32")).Foreground(lipgloss.Color("230"))
+)
+
+func New(tools []core.Tool) Model {
+	p := ""
+	if len(tools) > 0 && len(tools[0].Mirrors) > 0 {
+		p = core.ActiveProxy(tools[0].Mirrors[0].URL)
+	}
+	return Model{mode: modeList, tools: tools, proxy: p}
+}
+
+// ---- messages ----
+
+type appliedMsg struct {
+	log string
+	err error
+}
+
+type currentsMsg struct {
+	list []string
+}
+
+type pingMsg struct {
+	idx int
+	d   time.Duration
+	err error
+}
+
+func applyCmd(t core.Tool, url string) tea.Cmd {
+	return func() tea.Msg {
+		log, err := t.Apply(url)
+		return appliedMsg{log, err}
+	}
+}
+
+func unsetCmd(t core.Tool) tea.Cmd {
+	return func() tea.Msg {
+		log, err := t.Unset()
+		return appliedMsg{log, err}
+	}
+}
+
+// pingColor renders a ping result with a color by latency: green when fast,
+// yellow when moderate, red when slow or failed.
+func pingColor(d time.Duration, err error) string {
+	if err != nil {
+		return styleErr.Render("✗")
+	}
+	ms := d.Milliseconds()
+	switch {
+	case ms < 150:
+		return styleOK.Render(fmt.Sprintf("%dms", ms))
+	case ms < 500:
+		return styleWarn.Render(fmt.Sprintf("%dms", ms))
+	default:
+		return styleErr.Render(fmt.Sprintf("%dms", ms))
+	}
+}
+
+func pingCmd(idx int, m core.Mirror) tea.Cmd {
+	return func() tea.Msg {
+		d, err := core.Ping(m.URL)
+		return pingMsg{idx, d, err}
+	}
+}
+
+// refreshCmd reads the configured mirror for every tool (concurrently).
+func refreshCmd(tools []core.Tool) tea.Cmd {
+	return func() tea.Msg {
+		list := make([]string, len(tools))
+		for i, t := range tools {
+			cur, err := t.Current()
+			if err != nil {
+				cur = err.Error()
+			}
+			list[i] = cur
+		}
+		return currentsMsg{list}
+	}
+}
+
+func (m Model) Init() tea.Cmd { return refreshCmd(m.tools) }
+
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
+	case currentsMsg:
+		m.currents = msg.list
+		return m, nil
+	case tea.KeyMsg:
+		m = m.handleKey(msg)
+		var cmds []tea.Cmd
+		if m.pending != nil {
+			cmds = append(cmds, m.pending)
+			m.pending = nil
+		}
+		if len(m.cmds) > 0 {
+			cmds = append(cmds, m.cmds...)
+			m.cmds = nil
+		}
+		return m, tea.Batch(cmds...)
+	case appliedMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.status = styleErr.Render("✗ " + msg.err.Error())
+		} else {
+			m.status = styleOK.Render("✓ " + msg.log)
+			m.refreshCurrent()
+		}
+		return m, nil
+	case pingMsg:
+		if msg.idx >= 0 && msg.idx < len(m.pings) {
+			m.pings[msg.idx].d = msg.d
+			m.pings[msg.idx].err = msg.err
+			m.pings[msg.idx].done = true
+		}
+		for _, p := range m.pings {
+			if !p.done {
+				return m, nil
+			}
+		}
+		m.busy = ""
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) handleKey(msg tea.KeyMsg) Model {
+	key := msg.String()
+	switch m.mode {
+	case modeList:
+		switch key {
+		case "q", "ctrl+c":
+			m.pending = tea.Quit
+		case "up", "k":
+			if m.cursor > 0 {
+				m.cursor--
+			}
+		case "down", "j":
+			if m.cursor < len(m.tools)-1 {
+				m.cursor++
+			}
+		case "r":
+			m.currents = nil
+			m.pending = refreshCmd(m.tools)
+		case "enter", "l", "right":
+			m.openDetail()
+		}
+	case modeDetail:
+		switch key {
+		case "enter":
+			if m.busy == "" {
+				if mnr := m.currentMirror(); mnr != nil {
+					m.busy = "applying"
+					m.status = ""
+					m.pending = applyCmd(m.tools[m.toolIdx], mnr.URL)
+				}
+			}
+		case "up", "k":
+			if m.sel > 0 {
+				m.sel--
+			}
+		case "down", "j":
+			if m.sel < len(m.mirrorList())-1 {
+				m.sel++
+			}
+		case "c":
+			m.mode = modeInput
+			m.inputKind = 1
+			m.label = "Custom mirror URL for " + m.tools[m.toolIdx].Name
+			m.input = ""
+		case "p":
+			if m.busy == "" {
+				m.startPing()
+			}
+		case "a":
+			m.startAddMirror()
+		case "u":
+			if m.busy == "" && m.tools[m.toolIdx].Unset != nil {
+				m.busy = "unsetting"
+				m.status = ""
+				m.pending = unsetCmd(m.tools[m.toolIdx])
+			}
+		case "d":
+			if mnr := m.currentMirror(); mnr != nil && mnr.Custom {
+				t := m.tools[m.toolIdx]
+				if err := core.DeleteCustomMirror(t.Name, *mnr); err != nil {
+					m.status = styleErr.Render("✗ " + err.Error())
+				} else {
+					m.status = styleOK.Render("✓ deleted mirror: " + mnr.Name)
+					m.reloadTool()
+					if m.sel >= len(m.mirrorList()) {
+						m.sel = len(m.mirrorList()) - 1
+					}
+					if m.sel < 0 {
+						m.sel = 0
+					}
+				}
+			} else if mnr != nil {
+				m.status = styleWarn.Render("built-in mirrors cannot be deleted")
+			}
+		case "ctrl+c":
+			m.pending = tea.Quit
+		case "esc", "backspace", "left", "h", "q":
+			m.mode = modeList
+			m.busy = ""
+			m.status = ""
+		}
+	case modeInput:
+		switch key {
+		case "esc":
+			m.mode = modeDetail
+		case "ctrl+c":
+			m.pending = tea.Quit
+		case "enter":
+			m.submitInput()
+		case "backspace":
+			if len(m.input) > 0 {
+				m.input = m.input[:len(m.input)-1]
+			}
+		default:
+			if msg.Type == tea.KeyRunes {
+				m.input += string(msg.Runes)
+			}
+		}
+	}
+	return m
+}
+
+// submitInput handles the Enter key while in input mode.
+func (m *Model) submitInput() {
+	if m.inputKind == 1 { // custom URL: apply immediately
+		u := strings.TrimSpace(m.input)
+		m.mode = modeDetail
+		if u == "" {
+			return
+		}
+		m.busy = "applying"
+		m.status = ""
+		m.pending = applyCmd(m.tools[m.toolIdx], u)
+		return
+	}
+	// add mirror: two stages
+	if m.inputStage == 0 {
+		name := strings.TrimSpace(m.input)
+		if name == "" {
+			m.mode = modeDetail
+			return
+		}
+		m.addName = name
+		m.inputStage = 1
+		m.label = "Mirror URL for " + name
+		m.input = ""
+		return
+	}
+	url := strings.TrimSpace(m.input)
+	m.mode = modeDetail
+	if url == "" {
+		return
+	}
+	t := m.tools[m.toolIdx]
+	if err := core.SaveCustomMirror(t.Name, core.Mirror{Name: m.addName, URL: url}); err != nil {
+		m.status = styleErr.Render("✗ " + err.Error())
+		return
+	}
+	m.status = styleOK.Render("✓ added mirror: " + m.addName)
+	m.reloadTool()
+}
+
+func (m *Model) openDetail() {
+	m.toolIdx = m.cursor
+	m.sel = 0
+	m.status = ""
+	m.refreshCurrent()
+	m.pings = make([]pingState, len(m.tools[m.toolIdx].Mirrors))
+	for i, mr := range m.tools[m.toolIdx].Mirrors {
+		m.pings[i] = pingState{mirror: mr}
+	}
+	m.mode = modeDetail
+	m.startPing() // auto-ping on open
+}
+
+func (m Model) currentMirror() *core.Mirror {
+	list := m.tools[m.toolIdx].Mirrors
+	if m.sel < 0 || m.sel >= len(list) {
+		return nil
+	}
+	return &list[m.sel]
+}
+
+func (m Model) mirrorList() []core.Mirror {
+	return m.tools[m.toolIdx].Mirrors
+}
+
+func (m *Model) startPing() {
+	m.busy = "pinging"
+	for i := range m.pings {
+		m.pings[i].done = false
+	}
+	m.cmds = make([]tea.Cmd, len(m.pings))
+	for i := range m.pings {
+		m.cmds[i] = pingCmd(i, m.pings[i].mirror)
+	}
+}
+
+// startAddMirror enters a two-step prompt: name, then URL. On completion the
+// mirror is persisted and appears in the tool's list.
+func (m *Model) startAddMirror() {
+	m.mode = modeInput
+	m.inputKind = 0
+	m.inputStage = 0
+	m.addName = ""
+	m.label = "New mirror name"
+	m.input = ""
+}
+
+// refreshCurrent re-reads the current tool's configured mirror into both the
+// detail view and the list view, showing the default/error string when unset.
+func (m *Model) refreshCurrent() {
+	cur, err := m.tools[m.toolIdx].Current()
+	if err != nil {
+		cur = err.Error()
+	}
+	m.current = cur
+	if m.toolIdx >= 0 && m.toolIdx < len(m.currents) {
+		m.currents[m.toolIdx] = cur
+	}
+}
+
+// reloadTool reloads the current tool (so new mirrors appear) and returns to
+// the list immediately, without waiting on pings.
+func (m *Model) reloadTool() {
+	name := m.tools[m.toolIdx].Name
+	for _, nt := range core.Tools() {
+		if nt.Name == name {
+			m.tools[m.toolIdx] = nt
+			break
+		}
+	}
+	t := m.tools[m.toolIdx]
+	m.pings = make([]pingState, len(t.Mirrors))
+	for i, mr := range t.Mirrors {
+		m.pings[i] = pingState{mirror: mr}
+	}
+	m.busy = ""
+}
+
+// ---- View ----
+
+func (m Model) View() string {
+	switch m.mode {
+	case modeDetail:
+		return m.viewDetail()
+	case modeInput:
+		return m.viewInput()
+	default:
+		return m.viewList()
+	}
+}
+
+func (m Model) viewList() string {
+	var b strings.Builder
+	b.WriteString(styleTitle.Render("🌐 miro — package manager mirrors"))
+	b.WriteString("\n")
+	b.WriteString(styleDim.Render("Press Enter to configure a tool. r refresh · q quit."))
+	b.WriteString("\n")
+	if m.proxy != "" {
+		b.WriteString(styleWarn.Render("→ traffic routes via proxy " + m.proxy))
+	}
+	b.WriteString("\n\n")
+	// fixed-height hint slot: always one line, so the list never shifts
+	hint := ""
+	if m.cursor >= 0 && m.cursor < len(m.tools) && m.tools[m.cursor].NeedsRoot && !core.IsRoot() {
+		hint = styleWarn.Render("⚠  " + m.tools[m.cursor].Name + " writes system files — re-run with sudo")
+	}
+	b.WriteString(hint)
+	b.WriteString("\n\n")
+	for i, t := range m.tools {
+		warn := ""
+		if t.NeedsRoot && !core.IsRoot() {
+			warn = styleWarn.Render("⚠")
+		}
+		cur := ""
+		if m.currents != nil && i < len(m.currents) {
+			cur = m.currents[i]
+		} else {
+			cur = "…"
+		}
+		name := fmt.Sprintf("%-9s", t.Name)
+		if i == m.cursor {
+			// Render each chunk with the selection background so nesting the
+			// warn mark (which resets attributes) does not drop the highlight
+			// for the rest of the row.
+			b.WriteString(styleSel.Render("▸ " + name + " "))
+			if warn != "" {
+				b.WriteString(styleSel.Foreground(lipgloss.Color("214")).Render("⚠ "))
+			} else {
+				b.WriteString(styleSel.Render("  "))
+			}
+			b.WriteString(styleSel.Render("⇢ " + cur))
+		} else {
+			warnCol := "  "
+			if warn != "" {
+				warnCol = styleWarn.Render("⚠") + " "
+			}
+			line := " " + name + " " + warnCol + styleDim.Render("⇢ "+cur)
+			b.WriteString("  " + line)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+	b.WriteString(styleHelp.Render("↑/↓ navigate · Enter select · r refresh · q quit"))
+	return b.String()
+}
+
+func (m Model) viewDetail() string {
+	t := m.tools[m.toolIdx]
+	var b strings.Builder
+	b.WriteString(styleTitle.Render("📦 " + t.Name + " — " + t.Desc))
+	b.WriteString("\n")
+	if t.NeedsRoot && !core.IsRoot() {
+		b.WriteString(styleWarn.Render("⚠ This tool writes system files and needs root — re-run with sudo"))
+		b.WriteString("\n")
+	}
+	b.WriteString("Current: " + styleAccent.Render(m.current))
+	b.WriteString("\n\n")
+
+	list := m.mirrorList()
+	for i, mr := range list {
+		col := ""
+		if i < len(m.pings) && m.pings[i].done {
+			col = pingColor(m.pings[i].d, m.pings[i].err)
+		}
+		if i == m.sel {
+			row := fmt.Sprintf("▸ %-22s %s  %s", mr.Name, mr.URL, col)
+			if mr.Custom {
+				row += "  " + styleDim.Render("(custom)")
+			}
+			b.WriteString(styleSel.Render(row))
+		} else {
+			ping := " —"
+			if col != "" {
+				ping = " " + col
+			}
+			line := m.mirrorLine(mr, ping)
+			b.WriteString("  " + line)
+		}
+		b.WriteString("\n")
+	}
+
+	if m.busy != "" {
+		b.WriteString("\n")
+		b.WriteString(styleAccent.Render("… " + m.busy + "…"))
+		b.WriteString("\n")
+	} else if m.status != "" {
+		b.WriteString("\n")
+		b.WriteString(m.status)
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+	b.WriteString(styleHelp.Render("Enter apply · c custom URL · a add mirror · u unset · d delete · p re-ping · esc back"))
+	return b.String()
+}
+
+func (m Model) viewInput() string {
+	var b strings.Builder
+	b.WriteString(styleTitle.Render(m.label))
+	b.WriteString("\n")
+	if m.toolIdx >= 0 && m.toolIdx < len(m.tools) {
+		b.WriteString(styleDim.Render("for tool: " + m.tools[m.toolIdx].Name))
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+	fieldLabel := "URL:"
+	if m.inputKind == 0 && m.inputStage == 0 {
+		fieldLabel = "Name:"
+	}
+	b.WriteString(fieldLabel + " " + styleAccent.Render(m.input+"▎"))
+	b.WriteString("\n\n")
+	b.WriteString(styleHelp.Render("Enter apply · esc cancel"))
+	return b.String()
+}
+
+// trimSlash normalizes a URL for comparison by stripping a trailing slash.
+func trimSlash(s string) string {
+	return strings.TrimSuffix(s, "/")
+}
+
+// mirrorLine renders one mirror row. The row for the currently configured
+// mirror is tinted green.
+func (m Model) mirrorLine(mr core.Mirror, ping string) string {
+	base := fmt.Sprintf(" %-22s %s%s", mr.Name, mr.URL, ping)
+	if mr.Custom {
+		base += "  " + styleDim.Render("(custom)")
+	}
+	if m.current != "" && trimSlash(m.current) == trimSlash(mr.URL) {
+		return styleOK.Render(base)
+	}
+	return base
+}
