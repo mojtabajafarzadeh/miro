@@ -2,12 +2,28 @@
 
 A terminal UI to set package-manager mirrors on Linux.
 
-Supported tools: `pypi · npm · npx · bun · cargo (rust) · docker · composer (php) · go · apt · uv`
+Supported tools: `pypi · npm · npx · bun · cargo (rust) · docker · composer (php) · go · apt · uv · conda · mamba · micromamba`
 
 The main list shows every tool's **currently configured mirror**. Each tool
 screen adds a list of common mirrors with **ping latency** (measured
 automatically when the tool opens), plus a custom URL option. Enter applies the
 change instantly.
+
+## Install
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/mojtabajafarzadeh/miro/main/install.sh)
+```
+
+This downloads the latest release binary for your OS/architecture and installs
+it to `~/.local/bin/miro` (override with `MIRO_INSTALL_DIR`). No sudo needed.
+
+Alternative — build from source:
+
+```bash
+git clone https://github.com/mojtabajafarzadeh/miro.git
+cd miro && go build -o miro .
+```
 
 ## Build
 
@@ -27,29 +43,55 @@ go build -o miro .
 ## Run
 
 ```bash
-./miro
+miro            # interactive TUI
+miro --help     # usage
 ```
 
-Keys:
+CLI:
+
+```bash
+miro auto <tool>        # set the fastest (lowest-latency) mirror for <tool>
+miro rollback <tool>    # restore <tool>'s config from its latest snapshot
+miro backups <tool>     # list snapshots for <tool>
+```
+
+TUI keys:
 
 | Key | Action |
 |-----|--------|
 | `↑/↓` `j/k` | navigate |
 | `Enter` | select tool / apply mirror |
 | `c` | enter custom mirror URL |
-| `a` | add a named mirror (pick a name with ↑/↓ or type one; persists, shown in list) |
+| `a` | add a named mirror (type a name, then a URL; persists, shown in list) |
+| `u` | unset mirror (restore the tool's default registry) |
+| `d` | delete a custom mirror (built-ins cannot be deleted) |
+| `b` | rollback to the latest snapshot |
 | `p` | ping all mirrors |
 | `r` | refresh configured mirrors |
 | `esc` | back |
-| `q` | quit |
+| `q` / `Ctrl+c` | quit (works in every screen) |
+
+## Backup & rollback
+
+Before **every** change (apply, unset, `miro auto`), miro snapshots the tool's
+config files to `~/.config/miro/backups/<tool>-<timestamp>/`. `b` in the TUI or
+`miro rollback <tool>` restores the newest snapshot byte-for-byte, deleting
+files that did not exist at snapshot time. A safety snapshot is taken before
+each rollback, so a rollback is itself undoable.
 
 ## Notes
 
 - `apt` and `docker` write system files (`/etc/apt/sources.list.d/`,
   `/etc/docker/daemon.json`) and need `sudo`. When you run miro **without**
-  root, these tools are marked `⚠sudo` in the list and show a warning in
-  their detail screen — re-run with `sudo miro` to use them.
+  root, these tools carry a `⚠` marker in the list; hovering one shows
+  `⚠  <tool>` with a "re-run with sudo" hint above the list, and their detail
+  screen shows a warning — re-run with `sudo miro` to use them.
 - `npx` shares npm's registry, so setting npm covers both.
+- If `HTTP_PROXY`/`HTTPS_PROXY` is set, a notice in the list shows that ping
+  traffic routes via that proxy (per-mirror `NO_PROXY` exclusions honored).
 - Config files written: pip `~/.config/pip/pip.conf`, npm `~/.npmrc`,
   bun `~/.bunfig.toml`, cargo `~/.cargo/config.toml`, composer
-  `~/.config/composer/config.json`, go `go env -w`, uv `~/.config/uv/uv.toml`.
+  `~/.config/composer/config.json`, go `go env -w` (`~/.config/go/env`),
+  apt `/etc/apt/sources.list.d/*`, docker `/etc/docker/daemon.json`,
+  uv `~/.config/uv/uv.toml`, conda `~/.condarc`, mamba `~/.condarc`,
+  micromamba `~/.mambarc`.
