@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestToolByName(t *testing.T) {
@@ -23,6 +24,7 @@ func TestBestMirrorPicksFastest(t *testing.T) {
 	}))
 	defer fast.Close()
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
 		w.WriteHeader(200)
 	}))
 	defer slow.Close()

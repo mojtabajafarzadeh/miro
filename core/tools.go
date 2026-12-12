@@ -55,6 +55,12 @@ func pypiTool() Tool {
 			Mirror{Name: "Runflare (Iran)", URL: "https://mirror-pypi.runflare.com/simple"},
 			Mirror{Name: "Pardisco (Iran)", URL: "https://mirrors.pardisco.co/pip/simple/"},
 			Mirror{Name: "Parspack (Iran)", URL: "https://mirror.abrha.net/repository/pypi/simple"},
+			Mirror{Name: "Liara (Iran)", URL: "https://package-mirror.liara.ir/repository/pypi/simple"},
+			Mirror{Name: "Chabokan (Iran)", URL: "https://mirror2.chabokan.net/pypi/simple/"},
+		},
+		Files: []string{
+			filepath.Join(home(), ".config", "pip", "pip.conf"),
+			filepath.Join(home(), ".pip", "pip.conf"),
 		},
 		Current: func() (string, error) {
 			if out, err := sh("pip", "config", "get", "global.index-url"); err == nil && out != "" {
@@ -100,6 +106,15 @@ func pypiTool() Tool {
 	}
 }
 
+// npmFiles lists .npmrc locations (user + global prefix) mutated by npm/npx.
+func npmFiles() []string {
+	files := []string{filepath.Join(home(), ".npmrc")}
+	if out, err := sh("npm", "config", "get", "globalconfig"); err == nil && out != "" {
+		files = append(files, out)
+	}
+	return files
+}
+
 // ---- npm ----
 
 func npmTool() Tool {
@@ -114,7 +129,11 @@ func npmTool() Tool {
 			Mirror{Name: "Shecan (Iran)", URL: "https://mirror-npm.pkg.shecan.ir/"},
 			Mirror{Name: "Runflare (Iran)", URL: "https://mirror-npm.runflare.com/"},
 			Mirror{Name: "Pardisco (Iran)", URL: "https://mirrors.pardisco.co/npm"},
+			Mirror{Name: "Liara (Iran)", URL: "https://package-mirror.liara.ir/repository/npm/"},
+			Mirror{Name: "IranServer (Iran)", URL: "https://npm.iranserver.com/repository/npm/"},
+			Mirror{Name: "Chrepo (Iran)", URL: "https://npm.chrepo.ir/"},
 		},
+		Files: npmFiles(),
 		Current: func() (string, error) {
 			out, err := sh("npm", "config", "get", "registry")
 			if err != nil || out == "" {
@@ -144,6 +163,7 @@ func npxTool() Tool {
 		Name: "npx",
 		Desc: "npx uses the npm registry",
 		Mirrors: npmTool().Mirrors,
+		Files:   npmFiles(),
 		Current: func() (string, error) {
 			out, err := sh("npm", "config", "get", "registry")
 			if err != nil || out == "" {
@@ -178,6 +198,7 @@ func bunTool() Tool {
 			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/npm/"},
 			Mirror{Name: "Tsinghua TUNA", URL: "https://mirrors.tuna.tsinghua.edu.cn/npm/"},
 		},
+		Files: []string{cfg},
 		Current: func() (string, error) {
 			data, err := readFile(cfg)
 			if err != nil {
@@ -254,7 +275,9 @@ func cargoTool() Tool {
 			Mirror{Name: "Tsinghua TUNA", URL: "https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"},
 			Mirror{Name: "Rust China (rsproxy)", URL: "https://rsproxy.cn/index"},
 			Mirror{Name: "SJTU", URL: "https://mirrors.sjtug.sjtu.edu.cn/crates.io-index/"},
+			Mirror{Name: "DevNeeds (Iran)", URL: "https://cargo.devneeds.ir/"},
 		},
+		Files: []string{cfg},
 		Current: func() (string, error) {
 			data, err := readFile(cfg)
 			if err != nil {
@@ -315,7 +338,10 @@ func dockerTool() Tool {
 			Mirror{Name: "Runflare (Iran)", URL: "https://mirror-docker.runflare.com"},
 			Mirror{Name: "Pardisco (Iran)", URL: "https://mirrors.pardisco.co"},
 			Mirror{Name: "ArvanCloud (Iran)", URL: "https://docker.arvancloud.ir/"},
+			Mirror{Name: "Liara (Iran)", URL: "https://docker-mirror.liara.ir"},
+			Mirror{Name: "IranServer (Iran)", URL: "https://docker.iranserver.com"},
 		},
+		Files: []string{cfg},
 		Current: func() (string, error) {
 			var m map[string]any
 			if err := readJSON(cfg, &m); err != nil {
@@ -374,7 +400,9 @@ func composerTool() Tool {
 			Mirror{Name: "Tencent Cloud", URL: "https://mirrors.cloud.tencent.com/composer/"},
 			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/php/"},
 			Mirror{Name: "Runflare (Iran)", URL: "https://mirror-composer.runflare.com"},
+			Mirror{Name: "Liara (Iran)", URL: "https://package-mirror.liara.ir/repository/composer/"},
 		},
+		Files: []string{cfg},
 		Current: func() (string, error) {
 			if out, err := sh("composer", "config", "-g", "repo.packagist.url"); err == nil && out != "" {
 				return out, nil
@@ -445,6 +473,9 @@ func goTool() Tool {
 	return Tool{
 		Name: "go",
 		Desc: "Go module proxy (GOPROXY)",
+		Files: []string{
+			filepath.Join(home(), ".config", "go", "env"),
+		},
 		Mirrors: []Mirror{
 			Mirror{Name: "goproxy.cn (Qiniu)", URL: "https://goproxy.cn,direct"},
 			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/goproxy/,direct"},
@@ -487,6 +518,24 @@ func aptTool() Tool {
 			Mirror{Name: "USTC", URL: "https://mirrors.ustc.edu.cn/ubuntu/"},
 			Mirror{Name: "Tsinghua TUNA", URL: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/"},
 			Mirror{Name: "Tencent Cloud", URL: "https://mirrors.cloud.tencent.com/ubuntu/"},
+			Mirror{Name: "ArvanCloud (Iran)", URL: "https://mirror.arvancloud.ir/ubuntu/"},
+			Mirror{Name: "IranServer (Iran)", URL: "https://mirror.iranserver.com/ubuntu/"},
+			Mirror{Name: "Liara-Qom (Iran)", URL: "https://linux-mirror.liara.ir/repository/ubuntu/"},
+			Mirror{Name: "AminIDC (Iran)", URL: "https://mirror.aminidc.com/ubuntu/"},
+			Mirror{Name: "LinuxMirrors (Iran)", URL: "https://repo.linuxmirrors.ir/ubuntu/"},
+			Mirror{Name: "Pishgaman (Iran)", URL: "https://ubuntu.pishgaman.net/ubuntu/"},
+			Mirror{Name: "ParsHost (Iran)", URL: "https://ubuntu.pars.host/ubuntu/"},
+			Mirror{Name: "MobinHost (Iran)", URL: "https://ubuntu.mobinhost.com/ubuntu/"},
+			Mirror{Name: "DimitCloud (Iran)", URL: "https://mirrors.ubuntu.dimit.cloud/ubuntu/"},
+			Mirror{Name: "FamaServer (Iran)", URL: "https://mirror.famaserver.com/ubuntu/"},
+			Mirror{Name: "Sindad (Iran)", URL: "https://ir.ubuntu.sindad.cloud/ubuntu/"},
+			Mirror{Name: "IUT (Iran)", URL: "http://repo.iut.ac.ir/repo/Ubuntu/"},
+		},
+		Files: []string{
+			"/etc/apt/sources.list",
+			"/etc/apt/sources.list.d/ubuntu.sources",
+			"/etc/apt/sources.list.d/debian.sources",
+			"/etc/apt/sources.list.d/mirror.list",
 		},
 		Current: func() (string, error) {
 			host := defaultMirrorHost()
@@ -507,37 +556,90 @@ func aptTool() Tool {
 					base += "/debian"
 				}
 			}
-			var lines string
+			secURL := aptSecurityMirror(base, id)
+			components := "main restricted universe multiverse"
 			if id == "debian" {
-				lines = "deb " + base + " " + codename + " main contrib non-free\n" +
-					"deb-src " + base + " " + codename + " main contrib non-free\n"
-			} else {
-				lines = "deb " + base + " " + codename + " main restricted universe multiverse\n" +
-					"deb-src " + base + " " + codename + " main restricted universe multiverse\n"
+				components = "main contrib non-free non-free-firmware"
 			}
-			target := "/etc/apt/sources.list.d/mirror.list"
-			if err := writeFile(target, lines); err != nil {
+			target := "/etc/apt/sources.list.d/ubuntu.sources"
+			if id == "debian" {
+				target = "/etc/apt/sources.list.d/debian.sources"
+			}
+			var content string
+			if secURL == base {
+				suites := codename + " " + codename + "-updates " + codename + "-security"
+				if id != "debian" {
+					suites += " " + codename + "-backports"
+				}
+				content = aptDeb822(base, suites, components)
+			} else {
+				suites := codename + " " + codename + "-updates"
+				if id != "debian" {
+					suites += " " + codename + "-backports"
+				}
+				content = aptDeb822(base, suites, components) + "\n" +
+					aptDeb822(secURL, codename+"-security", components)
+			}
+			if err := writeFile(target, content); err != nil {
 				if os.IsPermission(err) {
 					return "", fmt.Errorf("permission denied writing %s — run with sudo", target)
 				}
 				return "", err
 			}
-			return "wrote " + target + "\n" + strings.TrimSpace(lines), nil
+			return "wrote " + target + "\n" + strings.TrimSpace(content), nil
 		},
 		Unset: func() (string, error) {
-			target := "/etc/apt/sources.list.d/mirror.list"
-			if err := os.Remove(target); err != nil {
-				if os.IsNotExist(err) {
-					return "", fmt.Errorf("nothing to unset")
+			removed := []string{}
+			for _, target := range []string{
+				"/etc/apt/sources.list.d/ubuntu.sources",
+				"/etc/apt/sources.list.d/debian.sources",
+				"/etc/apt/sources.list.d/mirror.list",
+			} {
+				err := os.Remove(target)
+				if err == nil {
+					removed = append(removed, target)
+					continue
 				}
 				if os.IsPermission(err) {
 					return "", fmt.Errorf("permission denied removing %s — run with sudo", target)
 				}
-				return "", err
 			}
-			return "removed " + target, nil
+			if len(removed) == 0 {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			return "removed " + strings.Join(removed, ", "), nil
 		},
 	}
+}
+
+// aptDeb822 renders one deb822 stanza.
+func aptDeb822(uri, suites, components string) string {
+	return "Types: deb\n" +
+		"URIs: " + uri + "\n" +
+		"Suites: " + suites + "\n" +
+		"Components: " + components + "\n" +
+		"Enabled: yes\n"
+}
+
+// aptSecurityMirror returns the security base for the given main mirror.
+func aptSecurityMirror(base, id string) string {
+	for _, m := range aptSecurityOverrides {
+		if strings.HasPrefix(base, m.main) {
+			return urlTrimSlash(m.sec)
+		}
+	}
+	if strings.Contains(base, "archive.ubuntu.com") || strings.Contains(base, "security.ubuntu.com") {
+		return "https://security.ubuntu.com/ubuntu"
+	}
+	if id == "debian" && strings.Contains(base, "deb.debian.org") {
+		return "https://security.debian.org/debian-security"
+	}
+	return base
+}
+
+var aptSecurityOverrides = []struct{ main, sec string }{
+	{"http://mirror.shatel.ir/ubuntu", "http://mirror.shatel.ir/ubuntu-security"},
+	{"https://linux-mirror.liara.ir/repository/ubuntu", "https://linux-mirror.liara.ir/repository/ubuntu-security"},
 }
 
 func distroInfo() (id, codename string) {
@@ -557,6 +659,19 @@ func distroInfo() (id, codename string) {
 }
 
 func defaultMirrorHost() string {
+	// deb822 files first (Ubuntu 24.04+ default): URIs: is authoritative.
+	for _, p := range []string{
+		"/etc/apt/sources.list.d/ubuntu.sources",
+		"/etc/apt/sources.list.d/debian.sources",
+	} {
+		data, err := readFile(p)
+		if err != nil {
+			continue
+		}
+		if u := deb822FirstURI(data); u != "" {
+			return u
+		}
+	}
 	known := map[string]string{
 		"mirrors.aliyun.com":                "https://mirrors.aliyun.com",
 		"mirrors.ustc.edu.cn":               "https://mirrors.ustc.edu.cn",
@@ -600,6 +715,20 @@ func defaultMirrorHost() string {
 	return ""
 }
 
+// deb822FirstURI returns the first URI in a deb822 stanza.
+func deb822FirstURI(data string) string {
+	for _, line := range strings.Split(data, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "URIs:") {
+			fields := strings.Fields(strings.TrimSpace(strings.TrimPrefix(line, "URIs:")))
+			if len(fields) > 0 {
+				return fields[0]
+			}
+		}
+	}
+	return ""
+}
+
 // ---- uv ----
 
 func uvTool() Tool {
@@ -613,6 +742,7 @@ func uvTool() Tool {
 			Mirror{Name: "USTC", URL: "https://mirrors.ustc.edu.cn/pypi/simple/"},
 			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/pypi/simple"},
 		},
+		Files: []string{cfg},
 		Current: func() (string, error) {
 			if out, err := sh("uv", "config", "get", "index-url"); err == nil && out != "" {
 				return out, nil

@@ -99,6 +99,9 @@ type pingMsg struct {
 
 func applyCmd(t core.Tool, url string) tea.Cmd {
 	return func() tea.Msg {
+		if _, serr := core.Snapshot(t); serr != nil {
+			return appliedMsg{"snapshot: " + serr.Error(), serr}
+		}
 		log, err := t.Apply(url)
 		return appliedMsg{log, err}
 	}
@@ -106,7 +109,17 @@ func applyCmd(t core.Tool, url string) tea.Cmd {
 
 func unsetCmd(t core.Tool) tea.Cmd {
 	return func() tea.Msg {
+		if _, serr := core.Snapshot(t); serr != nil {
+			return appliedMsg{"snapshot: " + serr.Error(), serr}
+		}
 		log, err := t.Unset()
+		return appliedMsg{log, err}
+	}
+}
+
+func rollbackCmd(t core.Tool) tea.Cmd {
+	return func() tea.Msg {
+		log, err := core.Rollback(t)
 		return appliedMsg{log, err}
 	}
 }
@@ -271,6 +284,12 @@ func (m Model) handleKey(msg tea.KeyMsg) Model {
 				}
 			} else if mnr != nil {
 				m.status = styleWarn.Render("built-in mirrors cannot be deleted")
+			}
+		case "b":
+			if m.busy == "" {
+				m.busy = "rolling back"
+				m.status = ""
+				m.pending = rollbackCmd(m.tools[m.toolIdx])
 			}
 		case "ctrl+c":
 			m.pending = tea.Quit
@@ -531,7 +550,7 @@ func (m Model) viewDetail() string {
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
-	b.WriteString(styleHelp.Render("Enter apply · c custom URL · a add mirror · u unset · d delete · p re-ping · esc back"))
+	b.WriteString(styleHelp.Render("Enter apply · c custom URL · a add mirror · u unset · d delete · b rollback · p re-ping · esc back"))
 	return b.String()
 }
 

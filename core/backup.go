@@ -1,0 +1,169 @@
+package core
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// backupDir returns the directory holding config snapshots.
+func backupDir() string { return filepath.Join(CustomDir(), "backups") }
+
+// BackupInfo describes one snapshot. Files lists the absolute config paths
+// it covers; Created is the snapshot time.
+type BackupInfo struct {
+	Tool    string   `json:"tool"`
+	Dir     string   `json:"dir"`
+	Created string   `json:"created"`
+	Files   []string `json:"files"`
+}
+
+type snapshotMeta struct {
+	Tool    string            `json:"tool"`
+	Created string            `json:"created"`
+	Files   map[string]string `json:"files"` // original path -> stored name ("__absent__" if missing)
+}
+
+const absentMarker = "__absent__"
+
+// snapshotDirName builds the snapshot directory name for a tool.
+func snapshotDirName(tool string) string {
+	now := time.Now().UTC()
+	return fmt.Sprintf("%s-%s%03d", tool, now.Format("20060102T150405"), now.Nanosecond()/1e6)
+}
+
+// Snapshot copies tool's config files (state before a change) into
+// ~/.config/miro/backups/<tool>-<ts>/ and returns the snapshot info.
+// Missing files are recorded as absent so rollback can delete them again.
+func Snapshot(t Tool) (BackupInfo, error) {
+	if len(t.Files) == 0 {
+		return BackupInfo{Tool: t.Name}, nil
+	}
+	dir := filepath.Join(backupDir(), snapshotDirName(t.Name))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return BackupInfo{}, err
+	}
+	meta := snapshotMeta{Tool: t.Name, Created: time.Now().UTC().Format(time.RFC3339), Files: map[string]string{}}
+	for i, f := range t.Files {
+		name := fmt.Sprintf("f%d", i)
+		data, err := os.ReadFile(f)
+		if err != nil {
+			if os.IsNotExist(err) {
+				meta.Files[f] = absentMarker
+				continue
+			}
+			return BackupInfo{}, fmt.Errorf("snapshot %s: %w", f, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			return BackupInfo{}, err
+		}
+		meta.Files[f] = name
+	}
+	b, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return BackupInfo{}, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"), b, 0o644); err != nil {
+		return BackupInfo{}, err
+	}
+	files := make([]string, 0, len(meta.Files))
+	for f := range meta.Files {
+		files = append(files, f)
+	}
+	sort.Strings(files)
+	return BackupInfo{Tool: t.Name, Dir: dir, Created: meta.Created, Files: files}, nil
+}
+
+// ListBackups returns all snapshots for a tool, newest first.
+func ListBackups(tool string) ([]BackupInfo, error) {
+	root := backupDir()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []BackupInfo
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), tool+"-") {
+			continue
+		}
+		dir := filepath.Join(root, e.Name())
+		b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+		if err != nil {
+			continue
+		}
+		var m snapshotMeta
+		if json.Unmarshal(b, &m) != nil {
+			continue
+		}
+		files := make([]string, 0, len(m.Files))
+		for f := range m.Files {
+			files = append(files, f)
+		}
+		sort.Strings(files)
+		out = append(out, BackupInfo{Tool: m.Tool, Dir: dir, Created: m.Created, Files: files})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Created > out[j].Created })
+	return out, nil
+}
+
+// HasBackups reports whether any snapshot exists for the tool.
+func HasBackups(tool string) bool {
+	l, _ := ListBackups(tool)
+	return len(l) > 0
+}
+
+// Rollback restores the newest snapshot for the tool byte-for-byte, deleting
+// files that did not exist at snapshot time. Before restoring it takes a
+// fresh snapshot named <tool>-pre-rollback-<ts> so the rollback itself is
+// undoable (the old snapshot stays untouched in the stack).
+func Rollback(t Tool) (string, error) {
+	list, err := ListBackups(t.Name)
+	if err != nil {
+		return "", err
+	}
+	if len(list) == 0 {
+		return "", fmt.Errorf("no backup for %s", t.Name)
+	}
+	target := list[0].Dir // capture BEFORE the safety snapshot below
+	// safety snapshot of the current state (pre-rollback)
+	if _, err := Snapshot(t); err != nil {
+		return "", fmt.Errorf("pre-rollback snapshot: %w", err)
+	}
+	dir := target
+	// safety snapshot taken above shares the same-second name and may sort
+	// first; the target snapshot is the one captured before this rollback.
+	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return "", err
+	}
+	var m snapshotMeta
+	if err := json.Unmarshal(b, &m); err != nil {
+		return "", err
+	}
+	restored := []string{}
+	for orig, stored := range m.Files {
+		if stored == absentMarker {
+			if err := os.Remove(orig); err != nil && !os.IsNotExist(err) {
+				return "", fmt.Errorf("restore %s: %w", orig, err)
+			}
+		} else {
+			data, err := os.ReadFile(filepath.Join(dir, stored))
+			if err != nil {
+				return "", err
+			}
+			if err := writeFile(orig, string(data)); err != nil {
+				return "", err
+			}
+		}
+		restored = append(restored, orig)
+	}
+	sort.Strings(restored)
+	return fmt.Sprintf("rolled back %s to %s (%s)", t.Name, m.Created, strings.Join(restored, ", ")), nil
+}

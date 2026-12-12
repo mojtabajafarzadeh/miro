@@ -25,8 +25,9 @@ type Tool struct {
 	Mirrors    []Mirror
 	Current    func() (string, error)
 	Apply      func(url string) (string, error)
-	Unset     func() (string, error) // restore the tool's default registry
-	NeedsRoot bool // writes system files and requires root privileges
+	Unset      func() (string, error) // restore the tool's default registry
+	Files      []string               // config files snapshotted before any change (for rollback)
+	NeedsRoot  bool                   // writes system files and requires root privileges
 }
 
 // IsRoot reports whether the process is running as root.
