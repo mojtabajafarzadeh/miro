@@ -30,10 +30,11 @@ type snapshotMeta struct {
 
 const absentMarker = "__absent__"
 
-// snapshotDirName builds the snapshot directory name for a tool.
-func snapshotDirName(tool string) string {
-	now := time.Now().UTC()
-	return fmt.Sprintf("%s-%s%03d", tool, now.Format("20060102T150405"), now.Nanosecond()/1e6)
+// snapshotDirName builds the snapshot directory name for a tool. The
+// nanosecond suffix keeps names unique (and lexicographically sortable)
+// even when two snapshots happen within the same millisecond.
+func snapshotDirName(tool string, now time.Time) string {
+	return fmt.Sprintf("%s-%s%09d", tool, now.Format("20060102T150405"), now.Nanosecond())
 }
 
 // Snapshot copies tool's config files (state before a change) into
@@ -43,11 +44,25 @@ func Snapshot(t Tool) (BackupInfo, error) {
 	if len(t.Files) == 0 {
 		return BackupInfo{Tool: t.Name}, nil
 	}
-	dir := filepath.Join(backupDir(), snapshotDirName(t.Name))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(backupDir(), 0o755); err != nil {
 		return BackupInfo{}, err
 	}
-	meta := snapshotMeta{Tool: t.Name, Created: time.Now().UTC().Format(time.RFC3339), Files: map[string]string{}}
+	// Create the snapshot directory with Mkdir (not MkdirAll): on the rare
+	// name collision, retry with a fresh timestamp instead of overwriting
+	// the existing snapshot's files.
+	var dir string
+	for attempts := 0; ; attempts++ {
+		dir = filepath.Join(backupDir(), snapshotDirName(t.Name, time.Now().UTC()))
+		err := os.Mkdir(dir, 0o755)
+		if err == nil {
+			break
+		}
+		if !os.IsExist(err) || attempts >= 5 {
+			return BackupInfo{}, err
+		}
+	}
+	created := time.Now().UTC()
+	meta := snapshotMeta{Tool: t.Name, Created: created.Format(time.RFC3339Nano), Files: map[string]string{}}
 	for i, f := range t.Files {
 		name := fmt.Sprintf("f%d", i)
 		data, err := os.ReadFile(f)
@@ -109,7 +124,15 @@ func ListBackups(tool string) ([]BackupInfo, error) {
 		sort.Strings(files)
 		out = append(out, BackupInfo{Tool: m.Tool, Dir: dir, Created: m.Created, Files: files})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Created > out[j].Created })
+	// Newest first: Created descending, breaking ties by directory name
+	// descending (names embed a nanosecond timestamp, so they sort the
+	// same way).
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Created != out[j].Created {
+			return out[i].Created > out[j].Created
+		}
+		return out[i].Dir > out[j].Dir
+	})
 	return out, nil
 }
 
