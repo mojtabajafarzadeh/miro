@@ -1,10 +1,15 @@
 package core
 
 import (
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestProxySaveLoadDelete(t *testing.T) {
@@ -138,6 +143,58 @@ func TestToolsProxyMechanisms(t *testing.T) {
 		if tl.ApplyProxy != nil && len(tl.Files) == 0 {
 			t.Fatalf("tool %s has proxy support but no Files", tl.Name)
 		}
+	}
+}
+
+func TestPingViaProxy(t *testing.T) {
+	// destination server (the "main repository" stand-in)
+	dest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+	}))
+	defer dest.Close()
+
+	// start a real HTTP proxy in front of it: forward absolute-form requests
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host == "" {
+			http.Error(w, "not a proxy request", 400)
+			return
+		}
+		req, _ := http.NewRequest(r.Method, r.URL.String(), nil)
+		resp, err := http.DefaultTransport.RoundTrip(req)
+		if err != nil {
+			http.Error(w, err.Error(), 502)
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer proxy.Close()
+
+	d, err := PingViaProxy(proxy.URL, dest.URL)
+	if err != nil {
+		t.Fatalf("ping via live proxy failed: %v", err)
+	}
+	if d < 0 || d > 10*time.Second {
+		t.Fatalf("implausible latency: %v", d)
+	}
+
+	// closed proxy port: must fail
+	ln, lerr := net.Listen("tcp", "127.0.0.1:0")
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	closedAddr := ln.Addr().String()
+	ln.Close()
+	if _, err := PingViaProxy("http://"+closedAddr, dest.URL); err == nil {
+		t.Fatal("expected error via unreachable proxy")
+	}
+	// garbage proxy url: must fail
+	if _, err := PingViaProxy("::not a url", dest.URL); err == nil {
+		t.Fatal("expected error for invalid proxy url")
+	}
+	// garbage target: must fail
+	if _, err := PingViaProxy(proxy.URL, "::bad"); err == nil {
+		t.Fatal("expected error for invalid target url")
 	}
 }
 

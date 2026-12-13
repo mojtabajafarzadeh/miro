@@ -75,7 +75,9 @@ TUI keys:
 ## Proxies
 
 Saved proxies are global (one list for all tools) and appear at the end of
-every tool's list, tagged `(proxy)`. Pressing Enter on a proxy writes it into
+every tool's list, tagged `(proxy)`; they are pinged too — latency is measured
+to the tool's main repository routed *through* the proxy, not to the proxy
+itself. Pressing Enter on a proxy writes it into
 that tool's own config — pip `proxy` in pip.conf, npm `proxy`/`https-proxy`,
 cargo `[http] proxy`, conda-family `proxy_servers:`, apt
 `/etc/apt/apt.conf.d/99miro-proxy.conf`, docker `proxies` in daemon.json, uv

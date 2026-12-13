@@ -467,19 +467,28 @@ func (m Model) mirrorList() []core.Mirror {
 
 func (m *Model) startPing() {
 	m.busy = "pinging"
+	// benchmark target for proxy pings: the tool's first built-in mirror
+	// (its main repository), reached through the proxy itself
+	target := ""
+	for _, mr := range m.tools[m.toolIdx].Mirrors {
+		if !mr.Proxy && !mr.Custom {
+			target = mr.URL
+			break
+		}
+	}
 	var cmds []tea.Cmd
 	for i := range m.pings {
-		if m.pings[i].mirror.Proxy {
-			// proxies are not pinged: mark done with an error-free skip
-			m.pings[i].done = true
-			m.pings[i].err = fmt.Errorf("proxy")
-			continue
-		}
 		m.pings[i].done = false
 		idx := i
 		mr := m.pings[i].mirror
 		cmds = append(cmds, func() tea.Msg {
-			d, err := core.Ping(mr.URL)
+			var d time.Duration
+			var err error
+			if mr.Proxy {
+				d, err = core.PingViaProxy(mr.URL, target)
+			} else {
+				d, err = core.Ping(mr.URL)
+			}
 			return pingMsg{idx, d, err}
 		})
 	}
@@ -646,7 +655,7 @@ func (m Model) viewDetail() string {
 	list := m.mirrorList()
 	for i, mr := range list {
 		col := ""
-		if i < len(m.pings) && m.pings[i].done && !mr.Proxy {
+		if i < len(m.pings) && m.pings[i].done {
 			col = pingColor(m.pings[i].d, m.pings[i].err)
 		}
 		tags := ""

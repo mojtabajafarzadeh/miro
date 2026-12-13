@@ -148,6 +148,36 @@ func ActiveProxy(mirrorURL string) string {
 	return proxy
 }
 
+// PingViaProxy measures round-trip latency to targetURL routed through
+// proxyURL (an HTTP request sent via that proxy). The benchmark is the real
+// destination reachable through the proxy, not the proxy's own address.
+func PingViaProxy(proxyURL, targetURL string) (time.Duration, error) {
+	pu, err := url.Parse(proxyURL)
+	if err != nil || pu.Host == "" {
+		return 0, fmt.Errorf("invalid proxy url")
+	}
+	if _, err := url.Parse(targetURL); err != nil {
+		return 0, fmt.Errorf("invalid url")
+	}
+	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Timeout: 10 * time.Second, Transport: tr}
+	// single attempt: a dead proxy fails fast on connect refused, and a
+	// HEAD->GET retry would only double the wait
+	req, err := http.NewRequest(http.MethodHead, targetURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	start := time.Now()
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+	resp.Body.Close()
+	return time.Since(start), nil
+}
+
 // Ping measures the round-trip latency to a mirror by making an HTTP HEAD
 // request (GET fallback) to its URL. net/http honors HTTP(S)_PROXY, so this
 // also works behind a proxy. Returns the elapsed time.
