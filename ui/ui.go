@@ -18,6 +18,7 @@ const (
 	modeList mode = iota
 	modeDetail
 	modeInput
+	modeAddKind
 )
 
 type pingState struct {
@@ -28,7 +29,7 @@ type pingState struct {
 }
 
 type Model struct {
-	mode mode
+	mode  mode
 	tools []core.Tool
 
 	// list
@@ -36,23 +37,26 @@ type Model struct {
 	currents []string // parallel to tools; initially nil while loading
 
 	// detail
-	toolIdx int
-	sel     int
-	current  string
-	pings   []pingState
-	busy    string
-	status  string
+	toolIdx      int
+	sel          int
+	current      string
+	currentProxy string
+	pings        []pingState
+	busy         string
+	status       string
 
 	// input
 	label      string
 	input      string
 	addName    string
-	inputKind  int // 0 = add mirror, 1 = custom URL
-	inputStage int // add-mirror stage: 0 name, 1 URL
+	inputKind  int // 0 = add mirror/proxy, 1 = custom URL
+	inputStage int // add stage: 0 name, 1 URL/address
+	addKind    int // 0 = mirror, 1 = proxy (picked in modeAddKind)
+	addKindSel int // cursor in the type picker
 
 	// pending commands (gathered in Update)
 	pending tea.Cmd
-	cmds   []tea.Cmd
+	cmds    []tea.Cmd
 
 	width, height int
 
@@ -120,6 +124,32 @@ func unsetCmd(t core.Tool) tea.Cmd {
 func rollbackCmd(t core.Tool) tea.Cmd {
 	return func() tea.Msg {
 		log, err := core.Rollback(t)
+		return appliedMsg{log, err}
+	}
+}
+
+func proxyCmd(t core.Tool, url string) tea.Cmd {
+	return func() tea.Msg {
+		if _, serr := core.Snapshot(t); serr != nil {
+			return appliedMsg{"snapshot: " + serr.Error(), serr}
+		}
+		if t.ApplyProxy == nil {
+			return appliedMsg{"", fmt.Errorf("%s has no config-file proxy setting (it only honors HTTP_PROXY/HTTPS_PROXY env)", t.Name)}
+		}
+		log, err := t.ApplyProxy(url)
+		return appliedMsg{log, err}
+	}
+}
+
+func unsetProxyCmd(t core.Tool) tea.Cmd {
+	return func() tea.Msg {
+		if _, serr := core.Snapshot(t); serr != nil {
+			return appliedMsg{"snapshot: " + serr.Error(), serr}
+		}
+		if t.UnsetProxy == nil {
+			return appliedMsg{"", fmt.Errorf("%s has no config-file proxy setting (it only honors HTTP_PROXY/HTTPS_PROXY env)", t.Name)}
+		}
+		log, err := t.UnsetProxy()
 		return appliedMsg{log, err}
 	}
 }
@@ -239,7 +269,11 @@ func (m Model) handleKey(msg tea.KeyMsg) Model {
 				if mnr := m.currentMirror(); mnr != nil {
 					m.busy = "applying"
 					m.status = ""
-					m.pending = applyCmd(m.tools[m.toolIdx], mnr.URL)
+					if mnr.Proxy {
+						m.pending = proxyCmd(m.tools[m.toolIdx], mnr.URL)
+					} else {
+						m.pending = applyCmd(m.tools[m.toolIdx], mnr.URL)
+					}
 				}
 			}
 		case "up", "k":
@@ -267,13 +301,25 @@ func (m Model) handleKey(msg tea.KeyMsg) Model {
 				m.status = ""
 				m.pending = unsetCmd(m.tools[m.toolIdx])
 			}
+		case "P":
+			if m.busy == "" && m.tools[m.toolIdx].UnsetProxy != nil {
+				m.busy = "unsetting proxy"
+				m.status = ""
+				m.pending = unsetProxyCmd(m.tools[m.toolIdx])
+			} else if m.busy == "" {
+				m.status = styleWarn.Render(m.tools[m.toolIdx].Name + " has no config-file proxy setting (env-only)")
+			}
 		case "d":
 			if mnr := m.currentMirror(); mnr != nil && mnr.Custom {
 				t := m.tools[m.toolIdx]
 				if err := core.DeleteCustomMirror(t.Name, *mnr); err != nil {
 					m.status = styleErr.Render("✗ " + err.Error())
 				} else {
-					m.status = styleOK.Render("✓ deleted mirror: " + mnr.Name)
+					kind := "mirror"
+					if mnr.Proxy {
+						kind = "proxy"
+					}
+					m.status = styleOK.Render("✓ deleted " + kind + ": " + mnr.Name)
 					m.reloadTool()
 					if m.sel >= len(m.mirrorList()) {
 						m.sel = len(m.mirrorList()) - 1
@@ -315,6 +361,29 @@ func (m Model) handleKey(msg tea.KeyMsg) Model {
 				m.input += string(msg.Runes)
 			}
 		}
+	case modeAddKind:
+		switch key {
+		case "esc":
+			m.mode = modeDetail
+		case "ctrl+c":
+			m.pending = tea.Quit
+		case "up", "k":
+			if m.addKindSel > 0 {
+				m.addKindSel--
+			}
+		case "down", "j":
+			if m.addKindSel < 1 {
+				m.addKindSel++
+			}
+		case "m":
+			m.addKindSel = 0
+			m.confirmAddKind()
+		case "x":
+			m.addKindSel = 1
+			m.confirmAddKind()
+		case "enter":
+			m.confirmAddKind()
+		}
 	}
 	return m
 }
@@ -332,7 +401,7 @@ func (m *Model) submitInput() {
 		m.pending = applyCmd(m.tools[m.toolIdx], u)
 		return
 	}
-	// add mirror: two stages
+	// add mirror/proxy: two stages
 	if m.inputStage == 0 {
 		name := strings.TrimSpace(m.input)
 		if name == "" {
@@ -341,7 +410,11 @@ func (m *Model) submitInput() {
 		}
 		m.addName = name
 		m.inputStage = 1
-		m.label = "Mirror URL for " + name
+		if m.addKind == 1 {
+			m.label = "Proxy address for " + name
+		} else {
+			m.label = "Mirror URL for " + name
+		}
 		m.input = ""
 		return
 	}
@@ -351,11 +424,19 @@ func (m *Model) submitInput() {
 		return
 	}
 	t := m.tools[m.toolIdx]
-	if err := core.SaveCustomMirror(t.Name, core.Mirror{Name: m.addName, URL: url}); err != nil {
-		m.status = styleErr.Render("✗ " + err.Error())
-		return
+	if m.addKind == 1 {
+		if err := core.SaveProxy(core.Mirror{Name: m.addName, URL: url}); err != nil {
+			m.status = styleErr.Render("✗ " + err.Error())
+			return
+		}
+		m.status = styleOK.Render("✓ added proxy: " + m.addName)
+	} else {
+		if err := core.SaveCustomMirror(t.Name, core.Mirror{Name: m.addName, URL: url}); err != nil {
+			m.status = styleErr.Render("✗ " + err.Error())
+			return
+		}
+		m.status = styleOK.Render("✓ added mirror: " + m.addName)
 	}
-	m.status = styleOK.Render("✓ added mirror: " + m.addName)
 	m.reloadTool()
 }
 
@@ -386,24 +467,55 @@ func (m Model) mirrorList() []core.Mirror {
 
 func (m *Model) startPing() {
 	m.busy = "pinging"
+	var cmds []tea.Cmd
 	for i := range m.pings {
+		if m.pings[i].mirror.Proxy {
+			// proxies are not pinged: mark done with an error-free skip
+			m.pings[i].done = true
+			m.pings[i].err = fmt.Errorf("proxy")
+			continue
+		}
 		m.pings[i].done = false
+		idx := i
+		mr := m.pings[i].mirror
+		cmds = append(cmds, func() tea.Msg {
+			d, err := core.Ping(mr.URL)
+			return pingMsg{idx, d, err}
+		})
 	}
-	m.cmds = make([]tea.Cmd, len(m.pings))
-	for i := range m.pings {
-		m.cmds[i] = pingCmd(i, m.pings[i].mirror)
+	m.cmds = cmds
+	if len(cmds) == 0 {
+		m.busy = ""
 	}
 }
 
-// startAddMirror enters a two-step prompt: name, then URL. On completion the
-// mirror is persisted and appears in the tool's list.
+// startAddMirror enters the type picker (mirror vs proxy), then a two-step
+// prompt: name, then URL/address. On completion the entry is persisted and
+// appears in the tool's list.
 func (m *Model) startAddMirror() {
+	m.mode = modeAddKind
+	m.addKindSel = 0
+	m.addKind = 0
+	m.inputKind = 0
+	m.inputStage = 0
+	m.addName = ""
+	m.input = ""
+}
+
+// confirmAddKind leaves the type picker and starts the name prompt for the
+// picked kind.
+func (m *Model) confirmAddKind() {
+	m.addKind = m.addKindSel
 	m.mode = modeInput
 	m.inputKind = 0
 	m.inputStage = 0
 	m.addName = ""
-	m.label = "New mirror name"
 	m.input = ""
+	if m.addKind == 1 {
+		m.label = "New proxy name"
+	} else {
+		m.label = "New mirror name"
+	}
 }
 
 // refreshCurrent re-reads the current tool's configured mirror into both the
@@ -416,6 +528,12 @@ func (m *Model) refreshCurrent() {
 	m.current = cur
 	if m.toolIdx >= 0 && m.toolIdx < len(m.currents) {
 		m.currents[m.toolIdx] = cur
+	}
+	m.currentProxy = "no proxy"
+	if cp := m.tools[m.toolIdx].CurrentProxy; cp != nil {
+		if v, err := cp(); err == nil && v != "" {
+			m.currentProxy = v
+		}
 	}
 }
 
@@ -445,6 +563,8 @@ func (m Model) View() string {
 		return m.viewDetail()
 	case modeInput:
 		return m.viewInput()
+	case modeAddKind:
+		return m.viewAddKind()
 	default:
 		return m.viewList()
 	}
@@ -515,19 +635,30 @@ func (m Model) viewDetail() string {
 		b.WriteString("\n")
 	}
 	b.WriteString("Current: " + styleAccent.Render(m.current))
+	b.WriteString("\n")
+	proxyLabel := m.currentProxy
+	if t.ApplyProxy == nil {
+		proxyLabel += " (env-only tool)"
+	}
+	b.WriteString("Proxy:   " + styleAccent.Render(proxyLabel))
 	b.WriteString("\n\n")
 
 	list := m.mirrorList()
 	for i, mr := range list {
 		col := ""
-		if i < len(m.pings) && m.pings[i].done {
+		if i < len(m.pings) && m.pings[i].done && !mr.Proxy {
 			col = pingColor(m.pings[i].d, m.pings[i].err)
+		}
+		tags := ""
+		if mr.Proxy {
+			tags += " " + styleAccent.Render("(proxy)")
+		}
+		if mr.Custom {
+			tags += "  " + styleDim.Render("(custom)")
 		}
 		if i == m.sel {
 			row := fmt.Sprintf("▸ %-22s %s  %s", mr.Name, mr.URL, col)
-			if mr.Custom {
-				row += "  " + styleDim.Render("(custom)")
-			}
+			row += tags
 			b.WriteString(styleSel.Render(row))
 		} else {
 			ping := " —"
@@ -535,6 +666,10 @@ func (m Model) viewDetail() string {
 				ping = " " + col
 			}
 			line := m.mirrorLine(mr, ping)
+			// mirrorLine already appends (custom); proxies get their tag here
+			if mr.Proxy {
+				line += " " + styleAccent.Render("(proxy)")
+			}
 			b.WriteString("  " + line)
 		}
 		b.WriteString("\n")
@@ -550,7 +685,30 @@ func (m Model) viewDetail() string {
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
-	b.WriteString(styleHelp.Render("Enter apply · c custom URL · a add mirror · u unset · d delete · b rollback · p re-ping · esc back"))
+	b.WriteString(styleHelp.Render("Enter apply · c custom URL · a add mirror/proxy · u unset mirror · P unset proxy · d delete · b rollback · p re-ping · esc back"))
+	return b.String()
+}
+
+func (m Model) viewAddKind() string {
+	var b strings.Builder
+	b.WriteString(styleTitle.Render("Add new entry"))
+	b.WriteString("\n")
+	if m.toolIdx >= 0 && m.toolIdx < len(m.tools) {
+		b.WriteString(styleDim.Render("for tool: " + m.tools[m.toolIdx].Name))
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+	opts := []string{"mirror", "proxy"}
+	for i, o := range opts {
+		if i == m.addKindSel {
+			b.WriteString(styleSel.Render("▸ " + o))
+		} else {
+			b.WriteString("  " + o)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+	b.WriteString(styleHelp.Render("↑/↓ choose · Enter confirm · esc cancel"))
 	return b.String()
 }
 
@@ -566,6 +724,8 @@ func (m Model) viewInput() string {
 	fieldLabel := "URL:"
 	if m.inputKind == 0 && m.inputStage == 0 {
 		fieldLabel = "Name:"
+	} else if m.inputKind == 0 && m.addKind == 1 && m.inputStage == 1 {
+		fieldLabel = "Address:"
 	}
 	b.WriteString(fieldLabel + " " + styleAccent.Render(m.input+"▎"))
 	b.WriteString("\n\n")

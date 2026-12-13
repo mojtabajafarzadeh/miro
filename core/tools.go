@@ -36,6 +36,13 @@ func Tools() []Tool {
 			}
 		}
 	}
+	for _, p := range LoadProxies() {
+		p.Custom = true
+		p.Proxy = true
+		for i := range tools {
+			tools[i].Mirrors = append(tools[i].Mirrors, p)
+		}
+	}
 	return tools
 }
 
@@ -85,6 +92,47 @@ func pypiTool() Tool {
 				return "", err
 			}
 			return "wrote " + p, nil
+		},
+		CurrentProxy: func() (string, error) {
+			if out, err := sh("pip", "config", "get", "global.proxy"); err == nil && out != "" {
+				return out, nil
+			}
+			for _, p := range []string{
+				filepath.Join(home(), ".config", "pip", "pip.conf"),
+				filepath.Join(home(), ".pip", "pip.conf"),
+			} {
+				if s, err := iniGet(p, "global", "proxy"); err == nil && s != "" {
+					return s, nil
+				}
+			}
+			return "", fmt.Errorf("no proxy set")
+		},
+		ApplyProxy: func(url string) (string, error) {
+			if _, err := sh("pip", "config", "set", "global.proxy", url); err == nil {
+				return "pip config set global.proxy " + url, nil
+			}
+			p := filepath.Join(home(), ".config", "pip", "pip.conf")
+			if err := iniSet(p, "global", "proxy", url); err != nil {
+				return "", err
+			}
+			return "wrote " + p, nil
+		},
+		UnsetProxy: func() (string, error) {
+			if _, err := sh("pip", "config", "unset", "global.proxy"); err == nil {
+				return "pip config unset global.proxy", nil
+			}
+			for _, p := range []string{
+				filepath.Join(home(), ".config", "pip", "pip.conf"),
+				filepath.Join(home(), ".pip", "pip.conf"),
+			} {
+				if s, err := iniUnset(p, "global", "proxy"); err == nil {
+					if err := writeFile(p, s); err != nil {
+						return "", err
+					}
+					return "wrote " + p, nil
+				}
+			}
+			return "", fmt.Errorf("nothing to unset")
 		},
 		Unset: func() (string, error) {
 			if _, err := sh("pip", "config", "unset", "global.index-url"); err == nil {
@@ -153,6 +201,31 @@ func npmTool() Tool {
 			}
 			return "npm config delete registry", nil
 		},
+		CurrentProxy: func() (string, error) {
+			out, err := sh("npm", "config", "get", "https-proxy")
+			if err != nil || out == "" || out == "null" {
+				return "", fmt.Errorf("no proxy set")
+			}
+			return out, nil
+		},
+		ApplyProxy: func(url string) (string, error) {
+			if _, err := sh("npm", "config", "set", "proxy", url); err != nil {
+				return "", err
+			}
+			if _, err := sh("npm", "config", "set", "https-proxy", url); err != nil {
+				return "", err
+			}
+			return "npm config set proxy/https-proxy " + url, nil
+		},
+		UnsetProxy: func() (string, error) {
+			if _, err := sh("npm", "config", "delete", "proxy"); err != nil {
+				return "", err
+			}
+			if _, err := sh("npm", "config", "delete", "https-proxy"); err != nil {
+				return "", err
+			}
+			return "npm config delete proxy/https-proxy", nil
+		},
 	}
 }
 
@@ -160,8 +233,8 @@ func npmTool() Tool {
 
 func npxTool() Tool {
 	return Tool{
-		Name: "npx",
-		Desc: "npx uses the npm registry",
+		Name:    "npx",
+		Desc:    "npx uses the npm registry",
 		Mirrors: npmTool().Mirrors,
 		Files:   npmFiles(),
 		Current: func() (string, error) {
@@ -183,6 +256,9 @@ func npxTool() Tool {
 			}
 			return "npm config delete registry  (npx uses the same registry)", nil
 		},
+		CurrentProxy: npmTool().CurrentProxy,
+		ApplyProxy:   npmTool().ApplyProxy,
+		UnsetProxy:   npmTool().UnsetProxy,
 	}
 }
 
@@ -319,6 +395,36 @@ func cargoTool() Tool {
 			}
 			return "wrote " + cfg, nil
 		},
+		CurrentProxy: func() (string, error) {
+			data, err := readFile(cfg)
+			if err != nil {
+				return "", fmt.Errorf("no proxy set")
+			}
+			re := regexp.MustCompile(`(?m)^\[http\]\s*\n\s*proxy\s*=\s*"([^"]+)"`)
+			if m := re.FindStringSubmatch(data); m != nil {
+				return m[1], nil
+			}
+			return "", fmt.Errorf("no proxy set")
+		},
+		ApplyProxy: func(url string) (string, error) {
+			data, _ := readFile(cfg)
+			out := setTomlKeyInSection(data, "[http]", "proxy", `"`+url+`"`)
+			if err := writeFile(cfg, out); err != nil {
+				return "", err
+			}
+			return "wrote crate http proxy -> " + url, nil
+		},
+		UnsetProxy: func() (string, error) {
+			data, _ := readFile(cfg)
+			out := removeTomlKey(data, "[http]", "proxy")
+			if out == data {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			if err := writeFile(cfg, out); err != nil {
+				return "", err
+			}
+			return "wrote " + cfg, nil
+		},
 	}
 }
 
@@ -327,8 +433,8 @@ func cargoTool() Tool {
 func dockerTool() Tool {
 	cfg := "/etc/docker/daemon.json"
 	return Tool{
-		Name:       "docker",
-		Desc:       "Docker daemon registry-mirrors (/etc/docker/daemon.json)",
+		Name:      "docker",
+		Desc:      "Docker daemon registry-mirrors (/etc/docker/daemon.json)",
 		NeedsRoot: true,
 		Mirrors: []Mirror{
 			Mirror{Name: "USTC", URL: "https://docker.mirrors.ustc.edu.cn"},
@@ -377,6 +483,49 @@ func dockerTool() Tool {
 				return "", fmt.Errorf("nothing to unset")
 			}
 			delete(m, "registry-mirrors")
+			if err := writeJSON(cfg, m); err != nil {
+				if os.IsPermission(err) {
+					return "", fmt.Errorf("permission denied writing %s — run with sudo", cfg)
+				}
+				return "", err
+			}
+			return "wrote " + cfg + " (restart docker: systemctl restart docker)", nil
+		},
+		CurrentProxy: func() (string, error) {
+			var m map[string]any
+			if err := readJSON(cfg, &m); err != nil {
+				return "", fmt.Errorf("no proxy set")
+			}
+			if px, ok := m["proxies"].(map[string]any); ok {
+				if s, ok := px["http-proxy"].(string); ok && s != "" {
+					return s, nil
+				}
+			}
+			return "", fmt.Errorf("no proxy set")
+		},
+		ApplyProxy: func(url string) (string, error) {
+			var m map[string]any
+			if err := readJSON(cfg, &m); err != nil {
+				m = map[string]any{}
+			}
+			m["proxies"] = map[string]any{"http-proxy": url, "https-proxy": url}
+			if err := writeJSON(cfg, m); err != nil {
+				if os.IsPermission(err) {
+					return "", fmt.Errorf("permission denied writing %s — run with sudo and restart docker", cfg)
+				}
+				return "", err
+			}
+			return "wrote " + cfg + " (restart docker: systemctl restart docker)", nil
+		},
+		UnsetProxy: func() (string, error) {
+			var m map[string]any
+			if err := readJSON(cfg, &m); err != nil {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			if _, ok := m["proxies"]; !ok {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			delete(m, "proxies")
 			if err := writeJSON(cfg, m); err != nil {
 				if os.IsPermission(err) {
 					return "", fmt.Errorf("permission denied writing %s — run with sudo", cfg)
@@ -510,8 +659,8 @@ func goTool() Tool {
 
 func aptTool() Tool {
 	return Tool{
-		Name:       "apt",
-		Desc:       "APT sources list (per-distro)",
+		Name:      "apt",
+		Desc:      "APT sources list (per-distro)",
 		NeedsRoot: true,
 		Mirrors: []Mirror{
 			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/ubuntu/"},
@@ -536,6 +685,7 @@ func aptTool() Tool {
 			"/etc/apt/sources.list.d/ubuntu.sources",
 			"/etc/apt/sources.list.d/debian.sources",
 			"/etc/apt/sources.list.d/mirror.list",
+			aptProxyFile,
 		},
 		Current: func() (string, error) {
 			host := defaultMirrorHost()
@@ -609,8 +759,53 @@ func aptTool() Tool {
 			}
 			return "removed " + strings.Join(removed, ", "), nil
 		},
+		CurrentProxy: func() (string, error) {
+			data, err := readFile(aptProxyFile)
+			if err != nil {
+				return "", fmt.Errorf("no proxy set")
+			}
+			for _, line := range strings.Split(data, "\n") {
+				ls := strings.TrimSpace(line)
+				if strings.HasPrefix(ls, `Acquire::http::Proxy`) {
+					if i := strings.Index(ls, `"`); i >= 0 {
+						if j := strings.LastIndex(ls, `"`); j > i {
+							return ls[i+1 : j], nil
+						}
+					}
+				}
+			}
+			return "", fmt.Errorf("no proxy set")
+		},
+		ApplyProxy: func(url string) (string, error) {
+			content := "Acquire::http::Proxy \"" + url + "\";\n" +
+				"Acquire::https::Proxy \"" + url + "\";\n"
+			if err := writeFile(aptProxyFile, content); err != nil {
+				if os.IsPermission(err) {
+					return "", fmt.Errorf("permission denied writing %s — run with sudo", aptProxyFile)
+				}
+				return "", err
+			}
+			return "wrote " + aptProxyFile, nil
+		},
+		UnsetProxy: func() (string, error) {
+			err := os.Remove(aptProxyFile)
+			if err != nil {
+				if os.IsPermission(err) {
+					return "", fmt.Errorf("permission denied removing %s — run with sudo", aptProxyFile)
+				}
+				if os.IsNotExist(err) {
+					return "", fmt.Errorf("nothing to unset")
+				}
+				return "", err
+			}
+			return "removed " + aptProxyFile, nil
+		},
 	}
 }
+
+// aptProxyFile is the apt.conf.d fragment miro writes for proxies. The 99
+// prefix makes it win over earlier fragments.
+const aptProxyFile = "/etc/apt/apt.conf.d/99miro-proxy.conf"
 
 // aptDeb822 renders one deb822 stanza.
 func aptDeb822(uri, suites, components string) string {
@@ -673,13 +868,13 @@ func defaultMirrorHost() string {
 		}
 	}
 	known := map[string]string{
-		"mirrors.aliyun.com":                "https://mirrors.aliyun.com",
-		"mirrors.ustc.edu.cn":               "https://mirrors.ustc.edu.cn",
-		"mirrors.tuna.tsinghua.edu.cn":      "https://mirrors.tuna.tsinghua.edu.cn",
-		"mirrors.cloud.tencent.com":         "https://mirrors.cloud.tencent.com",
-		"repo.huaweicloud.com":              "https://repo.huaweicloud.com",
-		"mirrors.aliyun.com/ubuntu":         "https://mirrors.aliyun.com/ubuntu/",
-		"mirrors.ustc.edu.cn/ubuntu":        "https://mirrors.ustc.edu.cn/ubuntu/",
+		"mirrors.aliyun.com":                  "https://mirrors.aliyun.com",
+		"mirrors.ustc.edu.cn":                 "https://mirrors.ustc.edu.cn",
+		"mirrors.tuna.tsinghua.edu.cn":        "https://mirrors.tuna.tsinghua.edu.cn",
+		"mirrors.cloud.tencent.com":           "https://mirrors.cloud.tencent.com",
+		"repo.huaweicloud.com":                "https://repo.huaweicloud.com",
+		"mirrors.aliyun.com/ubuntu":           "https://mirrors.aliyun.com/ubuntu/",
+		"mirrors.ustc.edu.cn/ubuntu":          "https://mirrors.ustc.edu.cn/ubuntu/",
 		"mirrors.tuna.tsinghua.edu.cn/ubuntu": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/",
 	}
 	paths := []string{"/etc/apt/sources.list"}
@@ -773,7 +968,117 @@ func uvTool() Tool {
 			}
 			return "", fmt.Errorf("nothing to unset")
 		},
+		CurrentProxy: func() (string, error) {
+			if s, err := uvTomlGet(cfg, "http-proxy"); err == nil && s != "" {
+				return s, nil
+			}
+			return "", fmt.Errorf("no proxy set")
+		},
+		ApplyProxy: func(url string) (string, error) {
+			if _, err := sh("uv", "config", "set", "http-proxy", url); err != nil {
+				if werr := uvTomlSet(cfg, "http-proxy", url); werr != nil {
+					return "", werr
+				}
+			}
+			if _, err := sh("uv", "config", "set", "https-proxy", url); err != nil {
+				if werr := uvTomlSet(cfg, "https-proxy", url); werr != nil {
+					return "", werr
+				}
+			}
+			return "uv config set http-proxy/https-proxy " + url, nil
+		},
+		UnsetProxy: func() (string, error) {
+			removed := false
+			for _, k := range []string{"http-proxy", "https-proxy"} {
+				if _, err := sh("uv", "config", "unset", k); err == nil {
+					removed = true
+					continue
+				}
+				if uvTomlRemove(cfg, k) {
+					removed = true
+				}
+			}
+			if !removed {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			return "uv config unset http-proxy/https-proxy", nil
+		},
 	}
+}
+
+// uvTomlGet reads a top-level string key from uv.toml (no [section]).
+func uvTomlGet(path, key string) (string, error) {
+	data, err := readFile(path)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(data, "\n") {
+		ls := strings.TrimSpace(line)
+		if strings.HasPrefix(ls, "[") {
+			break // keys are top-level only; stop at first section
+		}
+		if i := strings.Index(ls, "="); i >= 0 && strings.TrimSpace(ls[:i]) == key {
+			return strings.Trim(strings.TrimSpace(ls[i+1:]), `"`), nil
+		}
+	}
+	return "", nil
+}
+
+// uvTomlSet sets a top-level string key in uv.toml, preserving other content.
+func uvTomlSet(path, key, value string) error {
+	data, _ := readFile(path)
+	var out []string
+	replaced := false
+	for _, line := range strings.Split(data, "\n") {
+		ls := strings.TrimSpace(line)
+		if !replaced && !strings.HasPrefix(ls, "[") {
+			if i := strings.Index(ls, "="); i >= 0 && strings.TrimSpace(ls[:i]) == key {
+				out = append(out, key+" = \""+value+"\"")
+				replaced = true
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	if !replaced {
+		// insert before the first section header (or append at end)
+		idx := len(out)
+		for i, l := range out {
+			if strings.HasPrefix(strings.TrimSpace(l), "[") {
+				idx = i
+				break
+			}
+		}
+		newline := key + " = \"" + value + "\""
+		out = append(out[:idx:idx], newline)
+		out = append(out, out[idx:]...)
+	}
+	return writeFile(path, strings.Join(out, "\n"))
+}
+
+// uvTomlRemove drops a top-level key line from uv.toml.
+func uvTomlRemove(path, key string) bool {
+	data, err := readFile(path)
+	if err != nil {
+		return false
+	}
+	var out []string
+	removed := false
+	for _, line := range strings.Split(data, "\n") {
+		ls := strings.TrimSpace(line)
+		if !strings.HasPrefix(ls, "[") {
+			if i := strings.Index(ls, "="); i >= 0 && strings.TrimSpace(ls[:i]) == key {
+				removed = true
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	if !removed {
+		return false
+	}
+	_ = writeFile(path, strings.Join(out, "\n"))
+	return true
 }
 
 // avoid unused import warnings on some build tags

@@ -62,14 +62,26 @@ TUI keys:
 | `↑/↓` `j/k` | navigate |
 | `Enter` | select tool / apply mirror |
 | `c` | enter custom mirror URL |
-| `a` | add a named mirror (type a name, then a URL; persists, shown in list) |
+| `a` | add entry: pick kind (mirror/proxy), then type a name, then a URL/address; persists, shown in list |
 | `u` | unset mirror (restore the tool's default registry) |
-| `d` | delete a custom mirror (built-ins cannot be deleted) |
+| `P` | unset proxy |
+| `d` | delete a custom mirror/proxy (built-ins cannot be deleted) |
 | `b` | rollback to the latest snapshot |
 | `p` | ping all mirrors |
 | `r` | refresh configured mirrors |
 | `esc` | back |
 | `q` / `Ctrl+c` | quit (works in every screen) |
+
+## Proxies
+
+Saved proxies are global (one list for all tools) and appear at the end of
+every tool's list, tagged `(proxy)`. Pressing Enter on a proxy writes it into
+that tool's own config — pip `proxy` in pip.conf, npm `proxy`/`https-proxy`,
+cargo `[http] proxy`, conda-family `proxy_servers:`, apt
+`/etc/apt/apt.conf.d/99miro-proxy.conf`, docker `proxies` in daemon.json, uv
+`http-proxy`/`https-proxy` in uv.toml. `bun`, `go` and `composer` have no
+config-file proxy setting (they only honor `HTTP_PROXY`/`HTTPS_PROXY` env), so
+Enter on a proxy there reports that instead of writing anything.
 
 ## Backup & rollback
 

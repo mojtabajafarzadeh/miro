@@ -16,18 +16,22 @@ type Mirror struct {
 	Name   string // display name
 	URL    string // base URL
 	Custom bool   // true for user-added mirrors (deletable)
+	Proxy  bool   // true when this entry is a proxy address, not a mirror
 }
 
 // Tool describes a package manager and how to read/set/unset its registry.
 type Tool struct {
-	Name       string
-	Desc       string
-	Mirrors    []Mirror
-	Current    func() (string, error)
-	Apply      func(url string) (string, error)
-	Unset      func() (string, error) // restore the tool's default registry
-	Files      []string               // config files snapshotted before any change (for rollback)
-	NeedsRoot  bool                   // writes system files and requires root privileges
+	Name         string
+	Desc         string
+	Mirrors      []Mirror
+	Current      func() (string, error)
+	Apply        func(url string) (string, error)
+	Unset        func() (string, error) // restore the tool's default registry
+	CurrentProxy func() (string, error)
+	ApplyProxy   func(url string) (string, error) // nil when the tool has no config-file proxy setting
+	UnsetProxy   func() (string, error)
+	Files        []string // config files snapshotted before any change (for rollback)
+	NeedsRoot    bool     // writes system files and requires root privileges
 }
 
 // IsRoot reports whether the process is running as root.
@@ -226,6 +230,75 @@ func replaceTomlSections(data string, replace map[string]string) string {
 		for _, l := range strings.Split(replace[h], "\n") {
 			out = append(out, strings.TrimSuffix(l, ""))
 		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// setTomlKeyInSection sets key = value inside the named section (exact
+// header, e.g. "[http]"), creating the section at the end if missing and
+// replacing an existing key line. Other sections/keys are untouched.
+func setTomlKeyInSection(data, header, key, value string) string {
+	var out []string
+	inSection := false
+	done := false
+	for _, line := range strings.Split(data, "\n") {
+		ls := strings.TrimSpace(line)
+		if strings.HasPrefix(ls, "[") && strings.HasSuffix(ls, "]") {
+			if ls == header {
+				inSection = true
+			} else if inSection && !done {
+				out = append(out, key+" = "+value)
+				done = true
+				inSection = false
+			} else {
+				inSection = false
+			}
+		}
+		if inSection && !done {
+			if i := strings.Index(ls, "="); i >= 0 && strings.TrimSpace(ls[:i]) == key {
+				out = append(out, key+" = "+value)
+				done = true
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	if inSection && !done {
+		out = append(out, key+" = "+value)
+	} else if !done {
+		// section missing entirely: append it
+		hasHeader := false
+		for _, l := range out {
+			if strings.TrimSpace(l) == header {
+				hasHeader = true
+				break
+			}
+		}
+		if !hasHeader {
+			if len(out) > 0 && strings.TrimSpace(out[len(out)-1]) != "" {
+				out = append(out, "")
+			}
+			out = append(out, header, key+" = "+value)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// removeTomlKey deletes the key line from the named section if present.
+func removeTomlKey(data, header, key string) string {
+	var out []string
+	inSection := false
+	for _, line := range strings.Split(data, "\n") {
+		ls := strings.TrimSpace(line)
+		if strings.HasPrefix(ls, "[") && strings.HasSuffix(ls, "]") {
+			inSection = ls == header
+		}
+		if inSection {
+			if i := strings.Index(ls, "="); i >= 0 && strings.TrimSpace(ls[:i]) == key {
+				continue
+			}
+		}
+		out = append(out, line)
 	}
 	return strings.Join(out, "\n")
 }

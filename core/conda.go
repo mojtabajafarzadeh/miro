@@ -53,6 +53,34 @@ func condaFamilyTool(name, desc, cfg string) Tool {
 			}
 			return "wrote " + cfg, nil
 		},
+		CurrentProxy: func() (string, error) {
+			data, err := readFile(cfg)
+			if err != nil {
+				return "", fmt.Errorf("no proxy set")
+			}
+			if p := readProxyServers(data)["http"]; p != "" {
+				return p, nil
+			}
+			return "", fmt.Errorf("no proxy set")
+		},
+		ApplyProxy: func(url string) (string, error) {
+			data, _ := readFile(cfg)
+			if err := writeFile(cfg, setProxyServers(data, url)); err != nil {
+				return "", err
+			}
+			return "wrote " + cfg, nil
+		},
+		UnsetProxy: func() (string, error) {
+			data, _ := readFile(cfg)
+			out := removeProxyServers(data)
+			if out == data {
+				return "", fmt.Errorf("nothing to unset")
+			}
+			if err := writeFile(cfg, out); err != nil {
+				return "", err
+			}
+			return "wrote " + cfg, nil
+		},
 	}
 }
 
@@ -157,6 +185,122 @@ func setChannels(data string, channels []string) string {
 			out = append(out, "")
 		}
 		flush()
+	}
+	return strings.Join(out, "\n")
+}
+
+// readProxyServers parses the entries under a "proxy_servers:" key, returning
+// a map of scheme -> URL (e.g. {"http": "...", "https": "..."}).
+func readProxyServers(data string) map[string]string {
+	out := map[string]string{}
+	in := false
+	for _, line := range strings.Split(data, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "proxy_servers:") {
+			in = true
+			continue
+		}
+		if !in {
+			continue
+		}
+		if t == "" {
+			continue
+		}
+		// sub-key lines are indented "http: <url>"; a new top-level key ends it
+		if line[0] != ' ' && line[0] != '\t' {
+			in = false
+			continue
+		}
+		if i := strings.Index(t, ":"); i >= 0 {
+			scheme := strings.TrimSpace(t[:i])
+			val := strings.TrimSpace(t[i+1:])
+			val = strings.Trim(val, `"'`)
+			if val != "" {
+				out[scheme] = val
+			}
+		}
+	}
+	return out
+}
+
+// setProxyServers replaces the http/https entries under proxy_servers: with
+// the given URL, preserving other schemes (e.g. ftp). Appends the block if
+// absent.
+func setProxyServers(data, url string) string {
+	var out []string
+	in := false
+	seenBlock := false
+	done := false
+	flush := func() {
+		if !done {
+			out = append(out, "proxy_servers:", "  http: "+url, "  https: "+url)
+			done = true
+		}
+	}
+	for _, line := range strings.Split(data, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "proxy_servers:") {
+			seenBlock = true
+			in = true
+			flush()
+			continue
+		}
+		if in {
+			// http/https sub-keys are replaced; keep other schemes.
+			if strings.HasPrefix(t, "http:") || strings.HasPrefix(t, "https:") {
+				continue
+			}
+			if t != "" && line[0] != ' ' && line[0] != '\t' {
+				in = false
+			} else {
+				out = append(out, line)
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	if !seenBlock {
+		if len(out) > 0 && strings.TrimSpace(out[len(out)-1]) != "" {
+			out = append(out, "")
+		}
+		flush()
+	}
+	return strings.Join(out, "\n")
+}
+
+// removeProxyServers drops the http/https entries from proxy_servers:, and
+// the block itself when nothing else remains.
+func removeProxyServers(data string) string {
+	var out []string
+	in := false
+	headerIdx := -1 // index in out of the "proxy_servers:" line (tentative)
+	kept := false   // whether any non-http(s) entry survived
+	for _, line := range strings.Split(data, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "proxy_servers:") {
+			in = true
+			headerIdx = len(out)
+			out = append(out, line) // kept only if entries survive
+			continue
+		}
+		if in {
+			if strings.HasPrefix(t, "http:") || strings.HasPrefix(t, "https:") {
+				continue
+			}
+			if t != "" && line[0] != ' ' && line[0] != '\t' {
+				in = false
+			} else {
+				if t != "" {
+					kept = true
+				}
+				out = append(out, line)
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	if !kept && headerIdx >= 0 {
+		out = append(out[:headerIdx], out[headerIdx+1:]...)
 	}
 	return strings.Join(out, "\n")
 }

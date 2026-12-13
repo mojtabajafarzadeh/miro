@@ -65,7 +65,14 @@ func (t Tool) bestMirror() (Mirror, error) {
 	if t.NeedsRoot && !IsRoot() {
 		return Mirror{}, fmt.Errorf("%s needs root — re-run with sudo", t.Name)
 	}
-	if len(t.Mirrors) == 0 {
+	// Proxy entries are not mirrors: never ping/apply them as one.
+	var candidates []Mirror
+	for _, mr := range t.Mirrors {
+		if !mr.Proxy {
+			candidates = append(candidates, mr)
+		}
+	}
+	if len(candidates) == 0 {
 		return Mirror{}, fmt.Errorf("%s has no mirrors", t.Name)
 	}
 	type r struct {
@@ -73,8 +80,8 @@ func (t Tool) bestMirror() (Mirror, error) {
 		d   time.Duration
 		err error
 	}
-	ch := make(chan r, len(t.Mirrors))
-	for i, mr := range t.Mirrors {
+	ch := make(chan r, len(candidates))
+	for i, mr := range candidates {
 		go func(i int, u string) {
 			d, err := Ping(u)
 			ch <- r{i, d, err}
@@ -82,7 +89,7 @@ func (t Tool) bestMirror() (Mirror, error) {
 	}
 	best := -1
 	var bestD time.Duration
-	for range t.Mirrors {
+	for range candidates {
 		rr := <-ch
 		if rr.err != nil {
 			continue
@@ -94,7 +101,7 @@ func (t Tool) bestMirror() (Mirror, error) {
 	if best == -1 {
 		return Mirror{}, fmt.Errorf("no mirror reachable for %s", t.Name)
 	}
-	return t.Mirrors[best], nil
+	return candidates[best], nil
 }
 
 // BestMirror pings every mirror of the named tool in parallel and returns the
