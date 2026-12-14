@@ -33,7 +33,7 @@ func TestSudoBadge(t *testing.T) {
 	if !strings.Contains(v, "⚠") {
 		t.Fatalf("expected ⚠ mark in list view:\n%s", v)
 	}
-	if !strings.Contains(v, "re-run with sudo") {
+	if !strings.Contains(v, core.ElevationHint()) {
 		t.Fatalf("expected ⚠ explanation at top:\n%s", v)
 	}
 }

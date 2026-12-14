@@ -1,0 +1,34 @@
+# miro installer for Windows (PowerShell)
+# Usage:
+#   irm https://raw.githubusercontent.com/mojtabajafarzadeh/miro/main/install.ps1 | iex
+# Environment overrides:
+#   MIRO_INSTALL_DIR  install destination (default: %LOCALAPPDATA%\Programs\miro)
+#   MIRO_VERSION      release tag to install (default: latest)
+$ErrorActionPreference = "Stop"
+
+$Repo = "mojtabajafarzadeh/miro"
+$Dest = if ($env:MIRO_INSTALL_DIR) { $env:MIRO_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\miro" }
+
+$Version = $env:MIRO_VERSION
+if (-not $Version) {
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest"
+    $Version = $release.tag_name
+}
+
+$Asset = "miro-windows-amd64.exe"
+$Url = "https://github.com/$Repo/releases/download/$Version/$Asset"
+
+$Tmp = Join-Path $env:TEMP "miro-install.exe"
+Write-Host "Downloading miro $Version ($Asset)..."
+Invoke-WebRequest -Uri $Url -OutFile $Tmp
+
+New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+Move-Item -Force $Tmp (Join-Path $Dest "miro.exe")
+
+Write-Host ""
+Write-Host "Installed miro $Version -> $Dest\miro.exe"
+if (($env:PATH -split ";") -notcontains $Dest) {
+    Write-Host "Note: $Dest is not in your PATH. Add it with:"
+    Write-Host "  [Environment]::SetEnvironmentVariable('PATH', `$env:PATH + ';$Dest', 'User')"
+}
+Write-Host "Run: miro"

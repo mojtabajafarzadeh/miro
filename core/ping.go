@@ -63,7 +63,7 @@ func loopbackHost(host string) bool {
 // bestMirror pings all mirrors of the tool and returns the fastest one.
 func (t Tool) bestMirror() (Mirror, error) {
 	if t.NeedsRoot && !IsRoot() {
-		return Mirror{}, fmt.Errorf("%s needs root — re-run with sudo", t.Name)
+		return Mirror{}, fmt.Errorf("%s needs root — %s", t.Name, elevationHint())
 	}
 	// Proxy entries are not mirrors: never ping/apply them as one.
 	var candidates []Mirror

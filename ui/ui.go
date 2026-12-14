@@ -592,7 +592,7 @@ func (m Model) viewList() string {
 	// fixed-height hint slot: always one line, so the list never shifts
 	hint := ""
 	if m.cursor >= 0 && m.cursor < len(m.tools) && m.tools[m.cursor].NeedsRoot && !core.IsRoot() {
-		hint = styleWarn.Render("⚠  " + m.tools[m.cursor].Name + " writes system files — re-run with sudo")
+		hint = styleWarn.Render("⚠  " + m.tools[m.cursor].Name + " writes system files — " + core.ElevationHint())
 	}
 	b.WriteString(hint)
 	b.WriteString("\n\n")
@@ -640,7 +640,7 @@ func (m Model) viewDetail() string {
 	b.WriteString(styleTitle.Render("📦 " + t.Name + " — " + t.Desc))
 	b.WriteString("\n")
 	if t.NeedsRoot && !core.IsRoot() {
-		b.WriteString(styleWarn.Render("⚠ This tool writes system files and needs root — re-run with sudo"))
+		b.WriteString(styleWarn.Render("⚠ This tool writes system files and needs root — " + core.ElevationHint()))
 		b.WriteString("\n")
 	}
 	b.WriteString("Current: " + styleAccent.Render(m.current))

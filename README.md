@@ -1,8 +1,8 @@
 # miro — mirror setter TUI
 
-A terminal UI to set package-manager mirrors on Linux.
+A terminal UI to set package-manager mirrors on Linux, macOS and Windows.
 
-Supported tools: `pypi · npm · npx · bun · cargo (rust) · docker · composer (php) · go · apt · uv · conda · mamba · micromamba`
+Supported tools: `pypi · npm · npx · bun · cargo (rust) · docker · composer (php) · go · apt (Linux) · uv · conda · mamba · micromamba`
 
 The main list shows every tool's **currently configured mirror**. Each tool
 screen adds a list of common mirrors with **ping latency** (measured
@@ -11,12 +11,21 @@ change instantly.
 
 ## Install
 
+Linux/macOS:
+
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/mojtabajafarzadeh/miro/main/install.sh)
 ```
 
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/mojtabajafarzadeh/miro/main/install.ps1 | iex
+```
+
 This downloads the latest release binary for your OS/architecture and installs
-it to `~/.local/bin/miro` (override with `MIRO_INSTALL_DIR`). No sudo needed.
+it (Linux/macOS: `~/.local/bin/miro`; Windows: `%LOCALAPPDATA%\Programs\miro\miro.exe`).
+Overrides: `MIRO_INSTALL_DIR`, `MIRO_VERSION`. No sudo/admin needed.
 
 Alternative — build from source:
 
@@ -88,24 +97,30 @@ Enter on a proxy there reports that instead of writing anything.
 ## Backup & rollback
 
 Before **every** change (apply, unset, `miro auto`), miro snapshots the tool's
-config files to `~/.config/miro/backups/<tool>-<timestamp>/`. `b` in the TUI or
+config files to its config dir's `backups/<tool>-<timestamp>/` (`~/.config/miro/`
+on Linux, `%APPDATA%\miro\` on Windows). `b` in the TUI or
 `miro rollback <tool>` restores the newest snapshot byte-for-byte, deleting
 files that did not exist at snapshot time. A safety snapshot is taken before
 each rollback, so a rollback is itself undoable.
 
 ## Notes
 
-- `apt` and `docker` write system files (`/etc/apt/sources.list.d/`,
+- On Linux, `apt` and `docker` write system files (`/etc/apt/sources.list.d/`,
   `/etc/docker/daemon.json`) and need `sudo`. When you run miro **without**
   root, these tools carry a `⚠` marker in the list; hovering one shows
-  `⚠  <tool>` with a "re-run with sudo" hint above the list, and their detail
-  screen shows a warning — re-run with `sudo miro` to use them.
+  `⚠  <tool>` with a re-run hint above the list, and their detail screen shows
+  a warning — re-run elevated (`sudo miro`, or as Administrator on Windows) to
+  use them. On Windows, `apt` is hidden and `docker` writes
+  `%USERPROFILE%\.docker\daemon.json` (restart Docker Desktop).
 - `npx` shares npm's registry, so setting npm covers both.
 - If `HTTP_PROXY`/`HTTPS_PROXY` is set, a notice in the list shows that ping
   traffic routes via that proxy (per-mirror `NO_PROXY` exclusions honored).
-- Config files written: pip `~/.config/pip/pip.conf`, npm `~/.npmrc`,
+- Config files written (Linux paths; Windows equivalents in parentheses):
+  pip `~/.config/pip/pip.conf` (`%APPDATA%\pip\pip.ini`), npm `~/.npmrc`,
   bun `~/.bunfig.toml`, cargo `~/.cargo/config.toml`, composer
-  `~/.config/composer/config.json`, go `go env -w` (`~/.config/go/env`),
-  apt `/etc/apt/sources.list.d/*`, docker `/etc/docker/daemon.json`,
-  uv `~/.config/uv/uv.toml`, conda `~/.condarc`, mamba `~/.condarc`,
+  `~/.config/composer/config.json` (`%APPDATA%\Composer\config.json`),
+  go `go env -w` (`~/.config/go/env` / `%LOCALAPPDATA%\go\env`), apt
+  `/etc/apt/sources.list.d/*` (Linux only), docker `/etc/docker/daemon.json`
+  (`%USERPROFILE%\.docker\daemon.json`), uv `~/.config/uv/uv.toml`
+  (`%APPDATA%\uv\uv.toml`), conda `~/.condarc`, mamba `~/.condarc`,
   micromamba `~/.mambarc`.

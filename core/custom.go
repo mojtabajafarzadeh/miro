@@ -11,7 +11,7 @@ func CustomDir() string {
 	if d := os.Getenv("MIRO_CONFIG_DIR"); d != "" {
 		return d
 	}
-	return filepath.Join(home(), ".config", "miro")
+	return filepath.Join(configHome(), "miro")
 }
 
 func customPath() string {

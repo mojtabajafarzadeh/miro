@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -34,10 +33,7 @@ type Tool struct {
 	NeedsRoot    bool     // writes system files and requires root privileges
 }
 
-// IsRoot reports whether the process is running as root.
-func IsRoot() bool {
-	return os.Geteuid() == 0
-}
+// IsRoot is defined per-platform in platform_unix.go / platform_windows.go.
 
 // home returns the current user's home directory.
 func home() string {
@@ -48,10 +44,10 @@ func home() string {
 	return h
 }
 
-// sh runs a command and returns combined output.
+// sh runs a command and returns combined output. Platform-specific launching
+// (Windows .cmd shims) lives in runCmd.
 func sh(name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
-	out, err := cmd.CombinedOutput()
+	out, err := runCmd(name, args...)
 	return strings.TrimSpace(string(out)), err
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -122,7 +123,10 @@ func TestCondaProxyServers(t *testing.T) {
 }
 
 func TestToolsProxyMechanisms(t *testing.T) {
-	withProxy := []string{"pypi", "npm", "npx", "cargo", "docker", "apt", "uv", "conda", "mamba", "micromamba"}
+	withProxy := []string{"pypi", "npm", "npx", "cargo", "docker", "uv", "conda", "mamba", "micromamba"}
+	if runtime.GOOS != "windows" {
+		withProxy = append(withProxy, "apt")
+	}
 	envOnly := []string{"bun", "composer", "go"}
 	for _, tl := range Tools() {
 		has := false

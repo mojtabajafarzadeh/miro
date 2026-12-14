@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -10,7 +11,12 @@ import (
 	"miro/ui"
 )
 
-const usageText = `miro — package-manager mirror switcher
+func usageText() string {
+	names := make([]string, 0)
+	for _, t := range core.Tools() {
+		names = append(names, t.Name)
+	}
+	return `miro — package-manager mirror switcher
 
 Usage:
   miro                     launch the interactive TUI
@@ -20,14 +26,14 @@ Usage:
   miro -h | --help         show this help
 
 Supported tools:
-  pypi npm npx bun cargo docker composer go apt uv conda mamba micromamba
-`
+  ` + strings.Join(names, " ") + "\n"
+}
 
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "-h", "--help":
-			fmt.Print(usageText)
+			fmt.Print(usageText())
 			return
 		case "auto":
 			runAuto(os.Args[2:])

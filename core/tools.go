@@ -21,12 +21,17 @@ func Tools() []Tool {
 		dockerTool(),
 		composerTool(),
 		goTool(),
-		aptTool(),
+	}
+	// apt only exists on Linux/distros with dpkg (not on Windows).
+	if runtime.GOOS != "windows" {
+		tools = append(tools, aptTool())
+	}
+	tools = append(tools,
 		uvTool(),
 		condaTool(),
 		mambaTool(),
 		micromambaTool(),
-	}
+	)
 	custom := LoadCustomMirrors()
 	for i := range tools {
 		if adds, ok := custom[tools[i].Name]; ok {
@@ -65,18 +70,12 @@ func pypiTool() Tool {
 			Mirror{Name: "Liara (Iran)", URL: "https://package-mirror.liara.ir/repository/pypi/simple"},
 			Mirror{Name: "Chabokan (Iran)", URL: "https://mirror2.chabokan.net/pypi/simple/"},
 		},
-		Files: []string{
-			filepath.Join(home(), ".config", "pip", "pip.conf"),
-			filepath.Join(home(), ".pip", "pip.conf"),
-		},
+		Files: pipConfigFiles(),
 		Current: func() (string, error) {
 			if out, err := sh("pip", "config", "get", "global.index-url"); err == nil && out != "" {
 				return out, nil
 			}
-			for _, p := range []string{
-				filepath.Join(home(), ".config", "pip", "pip.conf"),
-				filepath.Join(home(), ".pip", "pip.conf"),
-			} {
+			for _, p := range pipConfigFiles() {
 				if s, err := iniGet(p, "global", "index-url"); err == nil && s != "" {
 					return s, nil
 				}
@@ -87,7 +86,7 @@ func pypiTool() Tool {
 			if _, err := sh("pip", "config", "set", "global.index-url", url); err == nil {
 				return "pip config set global.index-url " + url, nil
 			}
-			p := filepath.Join(home(), ".config", "pip", "pip.conf")
+			p := pipConfigFiles()[0]
 			if err := iniSet(p, "global", "index-url", url); err != nil {
 				return "", err
 			}
@@ -97,10 +96,7 @@ func pypiTool() Tool {
 			if out, err := sh("pip", "config", "get", "global.proxy"); err == nil && out != "" {
 				return out, nil
 			}
-			for _, p := range []string{
-				filepath.Join(home(), ".config", "pip", "pip.conf"),
-				filepath.Join(home(), ".pip", "pip.conf"),
-			} {
+			for _, p := range pipConfigFiles() {
 				if s, err := iniGet(p, "global", "proxy"); err == nil && s != "" {
 					return s, nil
 				}
@@ -111,7 +107,7 @@ func pypiTool() Tool {
 			if _, err := sh("pip", "config", "set", "global.proxy", url); err == nil {
 				return "pip config set global.proxy " + url, nil
 			}
-			p := filepath.Join(home(), ".config", "pip", "pip.conf")
+			p := pipConfigFiles()[0]
 			if err := iniSet(p, "global", "proxy", url); err != nil {
 				return "", err
 			}
@@ -121,10 +117,7 @@ func pypiTool() Tool {
 			if _, err := sh("pip", "config", "unset", "global.proxy"); err == nil {
 				return "pip config unset global.proxy", nil
 			}
-			for _, p := range []string{
-				filepath.Join(home(), ".config", "pip", "pip.conf"),
-				filepath.Join(home(), ".pip", "pip.conf"),
-			} {
+			for _, p := range pipConfigFiles() {
 				if s, err := iniUnset(p, "global", "proxy"); err == nil {
 					if err := writeFile(p, s); err != nil {
 						return "", err
@@ -138,10 +131,7 @@ func pypiTool() Tool {
 			if _, err := sh("pip", "config", "unset", "global.index-url"); err == nil {
 				return "pip config unset global.index-url", nil
 			}
-			for _, p := range []string{
-				filepath.Join(home(), ".config", "pip", "pip.conf"),
-				filepath.Join(home(), ".pip", "pip.conf"),
-			} {
+			for _, p := range pipConfigFiles() {
 				if s, err := iniUnset(p, "global", "index-url"); err == nil {
 					if err := writeFile(p, s); err != nil {
 						return "", err
@@ -431,11 +421,11 @@ func cargoTool() Tool {
 // ---- docker ----
 
 func dockerTool() Tool {
-	cfg := "/etc/docker/daemon.json"
+	cfg := dockerDaemonFile()
 	return Tool{
 		Name:      "docker",
-		Desc:      "Docker daemon registry-mirrors (/etc/docker/daemon.json)",
-		NeedsRoot: true,
+		Desc:      "Docker daemon registry-mirrors (" + dockerDaemonFile() + ")",
+		NeedsRoot: dockerNeedsRoot(),
 		Mirrors: []Mirror{
 			Mirror{Name: "USTC", URL: "https://docker.mirrors.ustc.edu.cn"},
 			Mirror{Name: "Tencent Cloud", URL: "https://mirror.ccs.tencentyun.com"},
@@ -468,11 +458,11 @@ func dockerTool() Tool {
 			m["registry-mirrors"] = []string{url}
 			if err := writeJSON(cfg, m); err != nil {
 				if os.IsPermission(err) {
-					return "", fmt.Errorf("permission denied writing %s — run with sudo and restart docker", cfg)
+					return "", fmt.Errorf("permission denied writing %s — " + elevationHint() + " and restart docker", cfg)
 				}
 				return "", err
 			}
-			return "wrote " + cfg + " (restart docker: systemctl restart docker)", nil
+			return "wrote " + cfg + dockerRestartNote(), nil
 		},
 		Unset: func() (string, error) {
 			var m map[string]any
@@ -485,11 +475,11 @@ func dockerTool() Tool {
 			delete(m, "registry-mirrors")
 			if err := writeJSON(cfg, m); err != nil {
 				if os.IsPermission(err) {
-					return "", fmt.Errorf("permission denied writing %s — run with sudo", cfg)
+					return "", fmt.Errorf("permission denied writing %s — " + elevationHint(), cfg)
 				}
 				return "", err
 			}
-			return "wrote " + cfg + " (restart docker: systemctl restart docker)", nil
+			return "wrote " + cfg + dockerRestartNote(), nil
 		},
 		CurrentProxy: func() (string, error) {
 			var m map[string]any
@@ -511,11 +501,11 @@ func dockerTool() Tool {
 			m["proxies"] = map[string]any{"http-proxy": url, "https-proxy": url}
 			if err := writeJSON(cfg, m); err != nil {
 				if os.IsPermission(err) {
-					return "", fmt.Errorf("permission denied writing %s — run with sudo and restart docker", cfg)
+					return "", fmt.Errorf("permission denied writing %s — " + elevationHint() + " and restart docker", cfg)
 				}
 				return "", err
 			}
-			return "wrote " + cfg + " (restart docker: systemctl restart docker)", nil
+			return "wrote " + cfg + dockerRestartNote(), nil
 		},
 		UnsetProxy: func() (string, error) {
 			var m map[string]any
@@ -528,11 +518,11 @@ func dockerTool() Tool {
 			delete(m, "proxies")
 			if err := writeJSON(cfg, m); err != nil {
 				if os.IsPermission(err) {
-					return "", fmt.Errorf("permission denied writing %s — run with sudo", cfg)
+					return "", fmt.Errorf("permission denied writing %s — " + elevationHint(), cfg)
 				}
 				return "", err
 			}
-			return "wrote " + cfg + " (restart docker: systemctl restart docker)", nil
+			return "wrote " + cfg + dockerRestartNote(), nil
 		},
 	}
 }
@@ -540,7 +530,7 @@ func dockerTool() Tool {
 // ---- composer (php) ----
 
 func composerTool() Tool {
-	cfg := filepath.Join(home(), ".config", "composer", "config.json")
+	cfg := composerConfigFile()
 	return Tool{
 		Name: "composer",
 		Desc: "PHP Composer Packagist mirror",
@@ -623,7 +613,7 @@ func goTool() Tool {
 		Name: "go",
 		Desc: "Go module proxy (GOPROXY)",
 		Files: []string{
-			filepath.Join(home(), ".config", "go", "env"),
+			goEnvFile(),
 		},
 		Mirrors: []Mirror{
 			Mirror{Name: "goproxy.cn (Qiniu)", URL: "https://goproxy.cn,direct"},
@@ -732,7 +722,7 @@ func aptTool() Tool {
 			}
 			if err := writeFile(target, content); err != nil {
 				if os.IsPermission(err) {
-					return "", fmt.Errorf("permission denied writing %s — run with sudo", target)
+					return "", fmt.Errorf("permission denied writing %s — " + elevationHint(), target)
 				}
 				return "", err
 			}
@@ -751,7 +741,7 @@ func aptTool() Tool {
 					continue
 				}
 				if os.IsPermission(err) {
-					return "", fmt.Errorf("permission denied removing %s — run with sudo", target)
+					return "", fmt.Errorf("permission denied removing %s — " + elevationHint(), target)
 				}
 			}
 			if len(removed) == 0 {
@@ -781,7 +771,7 @@ func aptTool() Tool {
 				"Acquire::https::Proxy \"" + url + "\";\n"
 			if err := writeFile(aptProxyFile, content); err != nil {
 				if os.IsPermission(err) {
-					return "", fmt.Errorf("permission denied writing %s — run with sudo", aptProxyFile)
+					return "", fmt.Errorf("permission denied writing %s — " + elevationHint(), aptProxyFile)
 				}
 				return "", err
 			}
@@ -791,7 +781,7 @@ func aptTool() Tool {
 			err := os.Remove(aptProxyFile)
 			if err != nil {
 				if os.IsPermission(err) {
-					return "", fmt.Errorf("permission denied removing %s — run with sudo", aptProxyFile)
+					return "", fmt.Errorf("permission denied removing %s — " + elevationHint(), aptProxyFile)
 				}
 				if os.IsNotExist(err) {
 					return "", fmt.Errorf("nothing to unset")
@@ -927,7 +917,7 @@ func deb822FirstURI(data string) string {
 // ---- uv ----
 
 func uvTool() Tool {
-	cfg := filepath.Join(home(), ".config", "uv", "uv.toml")
+	cfg := uvConfigFile()
 	return Tool{
 		Name: "uv",
 		Desc: "uv (python) default index",

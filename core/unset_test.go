@@ -1,17 +1,18 @@
 package core
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestIniUnset(t *testing.T) {
-	if _, err := iniUnset("/nonexistent", "global", "index-url"); err == nil {
+	if _, err := iniUnset(filepath.Join(t.TempDir(), "does-not-exist.ini"), "global", "index-url"); err == nil {
 		t.Fatal("expected error for missing file")
 	}
 
 	dir := t.TempDir()
-	p := dir + "/pip.conf"
+	p := filepath.Join(dir, "pip.conf")
 	writeFile(p, "[global]\nindex-url = https://x\nother = 1\n[install]\nindex-url = https://y\n")
 	out, err := iniUnset(p, "global", "index-url")
 	if err != nil {
