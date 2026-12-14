@@ -21,7 +21,7 @@ func TestSudoBadge(t *testing.T) {
 		}
 	}
 	if rootIdx < 0 {
-		t.Fatal("no root tool registered")
+		t.Skip("no root-needing tool on this platform (e.g. Windows)")
 	}
 
 	if core.IsRoot() {
@@ -49,7 +49,7 @@ func TestSudoDetailWarning(t *testing.T) {
 		}
 	}
 	if idx < 0 {
-		t.Fatal("no root tool")
+		t.Skip("no root-needing tool on this platform (e.g. Windows)")
 	}
 	m.cursor = idx
 	var mm interface{}
