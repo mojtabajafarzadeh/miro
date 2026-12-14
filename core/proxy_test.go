@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -124,8 +123,12 @@ func TestCondaProxyServers(t *testing.T) {
 
 func TestToolsProxyMechanisms(t *testing.T) {
 	withProxy := []string{"pypi", "npm", "npx", "cargo", "docker", "uv", "conda", "mamba", "micromamba"}
-	if runtime.GOOS != "windows" {
-		withProxy = append(withProxy, "apt")
+	// apt exists only in the unix tool list (see baseTools); on Windows it
+	// is not compiled in at all, so only require it when present.
+	for _, tl := range Tools() {
+		if tl.Name == "apt" {
+			withProxy = append(withProxy, "apt")
+		}
 	}
 	envOnly := []string{"bun", "composer", "go"}
 	for _, tl := range Tools() {

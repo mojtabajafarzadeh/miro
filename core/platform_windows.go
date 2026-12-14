@@ -121,3 +121,22 @@ func dockerNeedsRoot() bool { return false }
 func ElevationHint() string { return "re-run as Administrator" }
 
 func elevationHint() string { return ElevationHint() }
+
+// baseTools is the tool list on Windows: apt is Linux-only and is not even
+// compiled in (see apt_unix.go, excluded via build tag).
+func baseTools() []Tool {
+	return []Tool{
+		pypiTool(),
+		npmTool(),
+		npxTool(),
+		bunTool(),
+		cargoTool(),
+		dockerTool(),
+		composerTool(),
+		goTool(),
+		uvTool(),
+		condaTool(),
+		mambaTool(),
+		micromambaTool(),
+	}
+}

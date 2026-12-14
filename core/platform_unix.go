@@ -65,3 +65,22 @@ func elevationHint() string { return ElevationHint() }
 
 // ensure strings import is used even if helpers above change
 var _ = strings.TrimSpace
+
+// baseTools is the tool list on unix: apt included (Linux has dpkg).
+func baseTools() []Tool {
+	return []Tool{
+		pypiTool(),
+		npmTool(),
+		npxTool(),
+		bunTool(),
+		cargoTool(),
+		dockerTool(),
+		composerTool(),
+		goTool(),
+		aptTool(),
+		uvTool(),
+		condaTool(),
+		mambaTool(),
+		micromambaTool(),
+	}
+}
