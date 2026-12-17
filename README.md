@@ -40,7 +40,8 @@ cd miro && go build -o miro .
 go build -o miro .
 ```
 
-Requires Go (uses Bubble Tea). If your distro's Go is old or the module proxy
+Requires Go 1.27.5 or newer (older toolchains produce macOS binaries that
+recent dyld refuses to run). If your distro's Go is old or the module proxy
 is blocked:
 
 ```bash
