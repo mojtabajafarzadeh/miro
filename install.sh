@@ -22,9 +22,7 @@ esac
 ARCH="$(uname -m)"
 case "$ARCH" in
   x86_64|amd64) ARCH="amd64" ;;
-  aarch64|arm64)
-    if [ "$OS" = "linux" ]; then ARCH="arm64"; else err "no darwin/arm64 release binary available"; exit 1; fi
-    ;;
+  aarch64|arm64) ARCH="arm64" ;;
   *) err "unsupported architecture: $ARCH"; exit 1 ;;
 esac
 

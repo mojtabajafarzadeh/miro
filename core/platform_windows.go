@@ -131,7 +131,7 @@ func ElevationHint() string { return "re-run as Administrator" }
 func elevationHint() string { return ElevationHint() }
 
 // baseTools is the tool list on Windows: apt is Linux-only and is not even
-// compiled in (see apt_unix.go, excluded via build tag).
+// compiled in (see apt_linux.go, excluded via build tag).
 func baseTools() []Tool {
 	return []Tool{
 		pypiTool(),

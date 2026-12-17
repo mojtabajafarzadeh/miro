@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build linux
 
 package core
 
@@ -7,6 +7,8 @@ import (
 	"testing"
 )
 
+// On Linux os.UserConfigDir() is $XDG_CONFIG_HOME (or ~/.config) and go env
+// reads its file from there; this test pins that mapping.
 func TestGoEnvFileMatchesGo(t *testing.T) {
 	t.Setenv("GOENV", "")
 	t.Setenv("XDG_CONFIG_HOME", "/tmp/xdg-test")

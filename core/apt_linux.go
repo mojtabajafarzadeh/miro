@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build linux
 
 package core
 
@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// aptTool is Linux-only: Windows has no apt/dpkg, so this file is excluded
-// from Windows builds entirely (no apt code in the Windows binary).
+// aptTool is Linux-only: Windows and macOS have no apt/dpkg, so this file is
+// excluded from those builds entirely (no apt code in their binaries).
 
 // ---- apt ----
 

@@ -80,4 +80,4 @@ func TestDockerJSON(t *testing.T) {
 	}
 }
 
-// distroInfo now lives with the apt code (apt_unix.go, !windows only).
+// distroInfo now lives with the apt code (apt_linux.go, linux only).

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -41,10 +42,15 @@ func xdgConfigHome() string {
 }
 
 func pipConfigFiles() []string {
-	return []string{
-		filepath.Join(xdgConfigHome(), "pip", "pip.conf"),
-		filepath.Join(home(), ".pip", "pip.conf"),
+	files := []string{filepath.Join(xdgConfigHome(), "pip", "pip.conf")}
+	if runtime.GOOS == "darwin" {
+		// pip on macOS reads ~/Library/Application Support/pip/pip.conf
+		// before the XDG path, so check it first there.
+		if d, err := os.UserConfigDir(); err == nil && d != "" {
+			files = append([]string{filepath.Join(d, "pip", "pip.conf")}, files...)
+		}
 	}
+	return append(files, filepath.Join(home(), ".pip", "pip.conf"))
 }
 
 func composerConfigFile() string {
@@ -67,14 +73,6 @@ func goEnvFile() string {
 	return filepath.Join(configHome(), "go", "env")
 }
 
-func dockerDaemonFile() string { return "/etc/docker/daemon.json" }
-
-func dockerRestartNote() string {
-	return " (restart docker: systemctl restart docker)"
-}
-
-func dockerNeedsRoot() bool { return true }
-
 // ElevationHint is the platform wording for re-running elevated.
 func ElevationHint() string { return "re-run with sudo" }
 
@@ -83,21 +81,5 @@ func elevationHint() string { return ElevationHint() }
 // ensure strings import is used even if helpers above change
 var _ = strings.TrimSpace
 
-// baseTools is the tool list on unix: apt included (Linux has dpkg).
-func baseTools() []Tool {
-	return []Tool{
-		pypiTool(),
-		npmTool(),
-		npxTool(),
-		bunTool(),
-		cargoTool(),
-		dockerTool(),
-		composerTool(),
-		goTool(),
-		aptTool(),
-		uvTool(),
-		condaTool(),
-		mambaTool(),
-		micromambaTool(),
-	}
-}
+// dockerDaemonFile, dockerRestartNote, dockerNeedsRoot and baseTools are
+// per-OS: see platform_linux.go and platform_darwin.go.

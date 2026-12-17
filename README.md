@@ -112,8 +112,10 @@ each rollback, so a rollback is itself undoable.
   root, these tools carry a `⚠` marker in the list; hovering one shows
   `⚠  <tool>` with a re-run hint above the list, and their detail screen shows
   a warning — re-run elevated (`sudo miro`, or as Administrator on Windows) to
-  use them. On Windows, `apt` is hidden and `docker` writes
-  `%USERPROFILE%\.docker\daemon.json` (restart Docker Desktop).
+  use them. `apt` exists on Linux only (it is not compiled into the macOS or
+  Windows builds). On macOS and Windows, `docker` writes
+  `~/.docker/daemon.json` / `%USERPROFILE%\.docker\daemon.json` as your user
+  (no sudo; restart Docker Desktop).
 - `apt` unset restores the original `ubuntu.sources`/`debian.sources` that
   miro found: the first apply archives a copy under `/etc/apt/miro-orig/`
   (included in miro's snapshots), and `u` puts it back (or removes the file
@@ -122,15 +124,18 @@ each rollback, so a rollback is itself undoable.
 - If `HTTP_PROXY`/`HTTPS_PROXY` is set, a notice in the list shows that ping
   traffic routes via that proxy (per-mirror `NO_PROXY` exclusions honored).
 - Config files written (Linux paths; Windows equivalents in parentheses):
-  pip `~/.config/pip/pip.conf` (`%APPDATA%\pip\pip.ini`), npm `~/.npmrc`,
-  bun `~/.bunfig.toml`, cargo `~/.cargo/config.toml`, composer
+  pip `~/.config/pip/pip.conf` (`%APPDATA%\pip\pip.ini`; on macOS
+  `~/Library/Application Support/pip/pip.conf` is checked first), npm
+  `~/.npmrc`, bun `~/.bunfig.toml`, cargo `~/.cargo/config.toml`, composer
   `~/.config/composer/config.json` (`%APPDATA%\Composer\config.json`),
-  go `go env -w` (`$XDG_CONFIG_HOME/go/env` or `~/.config/go/env`, or `$GOENV`
-  if set / `%APPDATA%\go\env` on Windows), apt
-  `/etc/apt/sources.list.d/*` (Linux only), docker `/etc/docker/daemon.json`
-  (`%USERPROFILE%\.docker\daemon.json`), uv `~/.config/uv/uv.toml` or
-  `$UV_CONFIG_FILE` (`%APPDATA%\uv\uv.toml`), conda `~/.condarc`, mamba
-  `~/.condarc`, micromamba `~/.mambarc`. Unix paths honor `$XDG_CONFIG_HOME`.
+  go `go env -w` (`$XDG_CONFIG_HOME/go/env` or `~/.config/go/env` on Linux,
+  `~/Library/Application Support/go/env` on macOS, `%APPDATA%\go\env` on
+  Windows, or `$GOENV` if set), apt `/etc/apt/sources.list.d/*` (Linux only),
+  docker `/etc/docker/daemon.json` (Linux; `~/.docker/daemon.json` on macOS
+  and `%USERPROFILE%\.docker\daemon.json` on Windows), uv
+  `~/.config/uv/uv.toml` or `$UV_CONFIG_FILE` (`%APPDATA%\uv\uv.toml`),
+  conda `~/.condarc`, mamba `~/.condarc`, micromamba `~/.mambarc`. Linux
+  paths honor `$XDG_CONFIG_HOME`.
 - `uv.toml` is written with top-level keys (`index-url`, `http-proxy`,
   `https-proxy`); a legacy `[global]` table left by older builds is repaired
   automatically on the next read/write.
