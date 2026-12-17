@@ -58,6 +58,11 @@ type Model struct {
 	pending tea.Cmd
 	cmds    []tea.Cmd
 
+	// seq counters stamp async results so a reply from a previous tool view
+	// or a previous ping round is ignored instead of landing on the new list
+	pingSeq int
+	opSeq   int
+
 	width, height int
 
 	// proxy is the proxy the ping traffic would route through ("" if direct)
@@ -87,8 +92,10 @@ func New(tools []core.Tool) Model {
 // ---- messages ----
 
 type appliedMsg struct {
-	log string
-	err error
+	seq  int    // opSeq when the operation started
+	tool string // tool the operation belonged to
+	log  string
+	err  error
 }
 
 type currentsMsg struct {
@@ -96,61 +103,62 @@ type currentsMsg struct {
 }
 
 type pingMsg struct {
+	seq int // pingSeq of the round this result belongs to
 	idx int
 	d   time.Duration
 	err error
 }
 
-func applyCmd(t core.Tool, url string) tea.Cmd {
+func applyCmd(t core.Tool, url string, seq int) tea.Cmd {
 	return func() tea.Msg {
 		if _, serr := core.Snapshot(t); serr != nil {
-			return appliedMsg{"snapshot: " + serr.Error(), serr}
+			return appliedMsg{seq, t.Name, "snapshot: " + serr.Error(), serr}
 		}
 		log, err := t.Apply(url)
-		return appliedMsg{log, err}
+		return appliedMsg{seq, t.Name, log, err}
 	}
 }
 
-func unsetCmd(t core.Tool) tea.Cmd {
+func unsetCmd(t core.Tool, seq int) tea.Cmd {
 	return func() tea.Msg {
 		if _, serr := core.Snapshot(t); serr != nil {
-			return appliedMsg{"snapshot: " + serr.Error(), serr}
+			return appliedMsg{seq, t.Name, "snapshot: " + serr.Error(), serr}
 		}
 		log, err := t.Unset()
-		return appliedMsg{log, err}
+		return appliedMsg{seq, t.Name, log, err}
 	}
 }
 
-func rollbackCmd(t core.Tool) tea.Cmd {
+func rollbackCmd(t core.Tool, seq int) tea.Cmd {
 	return func() tea.Msg {
 		log, err := core.Rollback(t)
-		return appliedMsg{log, err}
+		return appliedMsg{seq, t.Name, log, err}
 	}
 }
 
-func proxyCmd(t core.Tool, url string) tea.Cmd {
+func proxyCmd(t core.Tool, url string, seq int) tea.Cmd {
 	return func() tea.Msg {
 		if _, serr := core.Snapshot(t); serr != nil {
-			return appliedMsg{"snapshot: " + serr.Error(), serr}
+			return appliedMsg{seq, t.Name, "snapshot: " + serr.Error(), serr}
 		}
 		if t.ApplyProxy == nil {
-			return appliedMsg{"", fmt.Errorf("%s has no config-file proxy setting (it only honors HTTP_PROXY/HTTPS_PROXY env)", t.Name)}
+			return appliedMsg{seq, t.Name, "", fmt.Errorf("%s has no config-file proxy setting (it only honors HTTP_PROXY/HTTPS_PROXY env)", t.Name)}
 		}
 		log, err := t.ApplyProxy(url)
-		return appliedMsg{log, err}
+		return appliedMsg{seq, t.Name, log, err}
 	}
 }
 
-func unsetProxyCmd(t core.Tool) tea.Cmd {
+func unsetProxyCmd(t core.Tool, seq int) tea.Cmd {
 	return func() tea.Msg {
 		if _, serr := core.Snapshot(t); serr != nil {
-			return appliedMsg{"snapshot: " + serr.Error(), serr}
+			return appliedMsg{seq, t.Name, "snapshot: " + serr.Error(), serr}
 		}
 		if t.UnsetProxy == nil {
-			return appliedMsg{"", fmt.Errorf("%s has no config-file proxy setting (it only honors HTTP_PROXY/HTTPS_PROXY env)", t.Name)}
+			return appliedMsg{seq, t.Name, "", fmt.Errorf("%s has no config-file proxy setting (it only honors HTTP_PROXY/HTTPS_PROXY env)", t.Name)}
 		}
 		log, err := t.UnsetProxy()
-		return appliedMsg{log, err}
+		return appliedMsg{seq, t.Name, log, err}
 	}
 }
 
@@ -171,10 +179,10 @@ func pingColor(d time.Duration, err error) string {
 	}
 }
 
-func pingCmd(idx int, m core.Mirror) tea.Cmd {
+func pingCmd(seq, idx int, m core.Mirror) tea.Cmd {
 	return func() tea.Msg {
 		d, err := core.Ping(m.URL)
-		return pingMsg{idx, d, err}
+		return pingMsg{seq, idx, d, err}
 	}
 }
 
@@ -216,6 +224,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(cmds...)
 	case appliedMsg:
+		if msg.seq != m.opSeq {
+			// Result belongs to a view/operation that is no longer current:
+			// do not touch the status/busy of the tool on screen, but keep
+			// the list's "current mirror" column accurate.
+			if msg.err == nil {
+				m.refreshListEntry(msg.tool)
+			}
+			return m, nil
+		}
 		m.busy = ""
 		if msg.err != nil {
 			m.status = styleErr.Render("✗ " + msg.err.Error())
@@ -225,6 +242,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case pingMsg:
+		if msg.seq != m.pingSeq {
+			return m, nil // stale ping from a previous tool view or round
+		}
 		if msg.idx >= 0 && msg.idx < len(m.pings) {
 			m.pings[msg.idx].d = msg.d
 			m.pings[msg.idx].err = msg.err
@@ -235,7 +255,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		m.busy = ""
+		if m.busy == "pinging" {
+			m.busy = ""
+		}
 		return m, nil
 	}
 	return m, nil
@@ -269,10 +291,11 @@ func (m Model) handleKey(msg tea.KeyMsg) Model {
 				if mnr := m.currentMirror(); mnr != nil {
 					m.busy = "applying"
 					m.status = ""
+					m.opSeq++
 					if mnr.Proxy {
-						m.pending = proxyCmd(m.tools[m.toolIdx], mnr.URL)
+						m.pending = proxyCmd(m.tools[m.toolIdx], mnr.URL, m.opSeq)
 					} else {
-						m.pending = applyCmd(m.tools[m.toolIdx], mnr.URL)
+						m.pending = applyCmd(m.tools[m.toolIdx], mnr.URL, m.opSeq)
 					}
 				}
 			}
@@ -299,13 +322,15 @@ func (m Model) handleKey(msg tea.KeyMsg) Model {
 			if m.busy == "" && m.tools[m.toolIdx].Unset != nil {
 				m.busy = "unsetting"
 				m.status = ""
-				m.pending = unsetCmd(m.tools[m.toolIdx])
+				m.opSeq++
+				m.pending = unsetCmd(m.tools[m.toolIdx], m.opSeq)
 			}
 		case "P":
 			if m.busy == "" && m.tools[m.toolIdx].UnsetProxy != nil {
 				m.busy = "unsetting proxy"
 				m.status = ""
-				m.pending = unsetProxyCmd(m.tools[m.toolIdx])
+				m.opSeq++
+				m.pending = unsetProxyCmd(m.tools[m.toolIdx], m.opSeq)
 			} else if m.busy == "" {
 				m.status = styleWarn.Render(m.tools[m.toolIdx].Name + " has no config-file proxy setting (env-only)")
 			}
@@ -335,7 +360,8 @@ func (m Model) handleKey(msg tea.KeyMsg) Model {
 			if m.busy == "" {
 				m.busy = "rolling back"
 				m.status = ""
-				m.pending = rollbackCmd(m.tools[m.toolIdx])
+				m.opSeq++
+				m.pending = rollbackCmd(m.tools[m.toolIdx], m.opSeq)
 			}
 		case "ctrl+c":
 			m.pending = tea.Quit
@@ -343,6 +369,9 @@ func (m Model) handleKey(msg tea.KeyMsg) Model {
 			m.mode = modeList
 			m.busy = ""
 			m.status = ""
+			// Invalidate in-flight pings/operations of this tool view.
+			m.pingSeq++
+			m.opSeq++
 		}
 	case modeInput:
 		switch key {
@@ -353,12 +382,18 @@ func (m Model) handleKey(msg tea.KeyMsg) Model {
 		case "enter":
 			m.submitInput()
 		case "backspace":
-			if len(m.input) > 0 {
-				m.input = m.input[:len(m.input)-1]
+			if r := []rune(m.input); len(r) > 0 {
+				m.input = string(r[:len(r)-1])
 			}
 		default:
-			if msg.Type == tea.KeyRunes {
-				m.input += string(msg.Runes)
+			// Bubble Tea reports a lone space as KeySpace (with Runes ==
+			// [' ']); KeyRunes carries regular typing and pastes.
+			if msg.Type == tea.KeySpace {
+				m.input += " "
+			} else if msg.Type == tea.KeyRunes {
+				if len(msg.Runes) > 0 {
+					m.input += string(msg.Runes)
+				}
 			}
 		}
 	case modeAddKind:
@@ -398,7 +433,8 @@ func (m *Model) submitInput() {
 		}
 		m.busy = "applying"
 		m.status = ""
-		m.pending = applyCmd(m.tools[m.toolIdx], u)
+		m.opSeq++
+		m.pending = applyCmd(m.tools[m.toolIdx], u, m.opSeq)
 		return
 	}
 	// add mirror/proxy: two stages
@@ -444,6 +480,9 @@ func (m *Model) openDetail() {
 	m.toolIdx = m.cursor
 	m.sel = 0
 	m.status = ""
+	m.busy = ""
+	m.pingSeq++ // ignore anything still in flight from a previous view
+	m.opSeq++
 	m.refreshCurrent()
 	m.pings = make([]pingState, len(m.tools[m.toolIdx].Mirrors))
 	for i, mr := range m.tools[m.toolIdx].Mirrors {
@@ -467,6 +506,8 @@ func (m Model) mirrorList() []core.Mirror {
 
 func (m *Model) startPing() {
 	m.busy = "pinging"
+	m.pingSeq++
+	seq := m.pingSeq
 	// benchmark target for proxy pings: the tool's first built-in mirror
 	// (its main repository), reached through the proxy itself
 	target := ""
@@ -489,7 +530,7 @@ func (m *Model) startPing() {
 			} else {
 				d, err = core.Ping(mr.URL)
 			}
-			return pingMsg{idx, d, err}
+			return pingMsg{seq, idx, d, err}
 		})
 	}
 	m.cmds = cmds
@@ -546,6 +587,25 @@ func (m *Model) refreshCurrent() {
 	}
 }
 
+// refreshListEntry re-reads one tool's configured mirror into the list view
+// (used when an async result arrives for a tool that is no longer on screen).
+func (m *Model) refreshListEntry(name string) {
+	for i := range m.tools {
+		if m.tools[i].Name != name {
+			continue
+		}
+		if i >= len(m.currents) {
+			return
+		}
+		cur, err := m.tools[i].Current()
+		if err != nil {
+			cur = err.Error()
+		}
+		m.currents[i] = cur
+		return
+	}
+}
+
 // reloadTool reloads the current tool (so new mirrors appear) and returns to
 // the list immediately, without waiting on pings.
 func (m *Model) reloadTool() {
@@ -562,6 +622,8 @@ func (m *Model) reloadTool() {
 		m.pings[i] = pingState{mirror: mr}
 	}
 	m.busy = ""
+	m.pingSeq++ // pings of the old list are no longer valid
+	m.opSeq++   // and so is any operation result from before the reload
 }
 
 // ---- View ----

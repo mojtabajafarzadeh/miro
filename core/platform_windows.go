@@ -100,11 +100,19 @@ func composerConfigFile() string {
 }
 
 func uvConfigFile() string {
+	if f := os.Getenv("UV_CONFIG_FILE"); f != "" {
+		return f
+	}
 	return filepath.Join(appDataDir(), "uv", "uv.toml")
 }
 
+// goEnvFile mirrors Go's own `go env` lookup: $GOENV if set (except "off"),
+// else %APPDATA%\go\env (os.UserConfigDir() = AppData, not LocalAppData).
 func goEnvFile() string {
-	return filepath.Join(localAppDataDir(), "go", "env")
+	if f := os.Getenv("GOENV"); f != "" && f != "off" {
+		return f
+	}
+	return filepath.Join(appDataDir(), "go", "env")
 }
 
 func dockerDaemonFile() string {

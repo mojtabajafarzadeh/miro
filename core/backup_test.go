@@ -3,6 +3,7 @@ package core
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -73,6 +74,83 @@ func TestToolsHaveFiles(t *testing.T) {
 	for _, tl := range Tools() {
 		if len(tl.Files) == 0 {
 			t.Fatalf("tool %s declares no Files (cannot snapshot)", tl.Name)
+		}
+	}
+}
+
+// TestSnapshotPreservesMode: a 0600 config file (.npmrc may hold tokens) must
+// stay 0600 in the snapshot copy and after rollback, even when rollback has
+// to recreate it.
+func TestSnapshotPreservesMode(t *testing.T) {
+	t.Setenv("MIRO_CONFIG_DIR", t.TempDir())
+	dir := t.TempDir()
+	tool := fakeTool(dir)
+	cfg := tool.Files[0]
+	if err := os.WriteFile(cfg, []byte("//registry/_authToken=secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Snapshot(tool); err != nil {
+		t.Fatal(err)
+	}
+	list, err := ListBackups("fake")
+	if err != nil || len(list) == 0 {
+		t.Fatalf("no snapshot: %v", err)
+	}
+	snapCopy := filepath.Join(list[0].Dir, "f0")
+	checkMode := func(path string) {
+		if runtime.GOOS == "windows" {
+			return // unix permission bits are not meaningful on Windows
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode = %v, %v (want 0600)", path, info.Mode().Perm(), err)
+		}
+	}
+	checkMode(snapCopy)
+
+	// change the file (and its mode), then rollback
+	if err := os.WriteFile(cfg, []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(tool); err != nil {
+		t.Fatal(err)
+	}
+	checkMode(cfg)
+	data, _ := os.ReadFile(cfg)
+	if string(data) != "//registry/_authToken=secret\n" {
+		t.Fatalf("content not restored: %q", data)
+	}
+
+	// file deleted after the snapshot: rollback has to recreate it, and the
+	// recreated file must carry the recorded mode too
+	t2 := fakeTool(t.TempDir())
+	cfg2 := t2.Files[0]
+	if err := os.WriteFile(cfg2, []byte("token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfg2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t2.Name = "fake2"
+	if _, err := Snapshot(t2); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(cfg2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(t2); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(cfg2)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("recreated file mode = %v, %v (want 0600)", info.Mode().Perm(), err)
 		}
 	}
 }

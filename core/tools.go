@@ -640,34 +640,26 @@ func uvTool() Tool {
 		},
 		Files: []string{cfg},
 		Current: func() (string, error) {
-			if out, err := sh("uv", "config", "get", "index-url"); err == nil && out != "" {
-				return out, nil
-			}
-			if s, err := iniGet(cfg, "global", "index-url"); err == nil && s != "" {
+			if s, err := uvTomlGet(cfg, "index-url"); err == nil && s != "" {
 				return s, nil
 			}
 			return "", fmt.Errorf("default (https://pypi.org/simple)")
 		},
 		Apply: func(url string) (string, error) {
-			if _, err := sh("uv", "config", "set", "index-url", url); err == nil {
-				return "uv config set index-url " + url, nil
-			}
-			if err := iniSet(cfg, "global", "index-url", url); err != nil {
+			if err := uvTomlSet(cfg, "index-url", url); err != nil {
 				return "", err
 			}
 			return "wrote " + cfg, nil
 		},
 		Unset: func() (string, error) {
-			if _, err := sh("uv", "config", "unset", "index-url"); err == nil {
-				return "uv config unset index-url", nil
+			removed, err := uvTomlRemove(cfg, "index-url")
+			if err != nil {
+				return "", err
 			}
-			if s, err := iniUnset(cfg, "global", "index-url"); err == nil {
-				if err := writeFile(cfg, s); err != nil {
-					return "", err
-				}
-				return "wrote " + cfg, nil
+			if !removed {
+				return "", fmt.Errorf("nothing to unset")
 			}
-			return "", fmt.Errorf("nothing to unset")
+			return "wrote " + cfg, nil
 		},
 		CurrentProxy: func() (string, error) {
 			if s, err := uvTomlGet(cfg, "http-proxy"); err == nil && s != "" {
@@ -676,47 +668,155 @@ func uvTool() Tool {
 			return "", fmt.Errorf("no proxy set")
 		},
 		ApplyProxy: func(url string) (string, error) {
-			if _, err := sh("uv", "config", "set", "http-proxy", url); err != nil {
-				if werr := uvTomlSet(cfg, "http-proxy", url); werr != nil {
-					return "", werr
-				}
+			if err := uvTomlSet(cfg, "http-proxy", url); err != nil {
+				return "", err
 			}
-			if _, err := sh("uv", "config", "set", "https-proxy", url); err != nil {
-				if werr := uvTomlSet(cfg, "https-proxy", url); werr != nil {
-					return "", werr
-				}
+			if err := uvTomlSet(cfg, "https-proxy", url); err != nil {
+				return "", err
 			}
-			return "uv config set http-proxy/https-proxy " + url, nil
+			return "wrote " + cfg, nil
 		},
 		UnsetProxy: func() (string, error) {
 			removed := false
 			for _, k := range []string{"http-proxy", "https-proxy"} {
-				if _, err := sh("uv", "config", "unset", k); err == nil {
-					removed = true
-					continue
+				r, err := uvTomlRemove(cfg, k)
+				if err != nil {
+					return "", err
 				}
-				if uvTomlRemove(cfg, k) {
+				if r {
 					removed = true
 				}
 			}
 			if !removed {
 				return "", fmt.Errorf("nothing to unset")
 			}
-			return "uv config unset http-proxy/https-proxy", nil
+			return "wrote " + cfg, nil
 		},
 	}
 }
 
-// uvTomlGet reads a top-level string key from uv.toml (no [section]).
+// uv.toml only accepts top-level keys (index-url, http-proxy, ...). uv has
+// no `uv config` subcommand, and a `[global]` table (which older miro builds
+// wrote, mirroring pip.conf) makes uv fail to parse its own config. The three
+// helpers below therefore read/write top-level keys directly and repair any
+// legacy `[global]` table by lifting its keys to the top level.
+
+// uvKnownGlobalKeys are the keys miro itself may have written inside a legacy
+// [global] table (mirroring pip.conf). Other [global] keys are not lifted:
+// uv would reject them as unknown top-level fields anyway.
+var uvKnownGlobalKeys = map[string]bool{"index-url": true, "http-proxy": true, "https-proxy": true}
+
+// isGlobalHeader reports whether a trimmed line is a [global] table header
+// (allowing spaces inside the brackets and a trailing comment).
+func isGlobalHeader(ls string) bool {
+	if !strings.HasPrefix(ls, "[") {
+		return false
+	}
+	// strip trailing comment
+	if i := strings.Index(ls, "#"); i >= 0 {
+		ls = strings.TrimSpace(ls[:i])
+	}
+	if !strings.HasSuffix(ls, "]") {
+		return false
+	}
+	return strings.TrimSpace(ls[1:len(ls)-1]) == "global"
+}
+
+// flattenUvGlobal rewrites a uv.toml that contains a legacy [global] table:
+// the keys miro wrote move to the top level (existing top-level keys win),
+// the [global] header is dropped. Any other section is left untouched.
+func flattenUvGlobal(data string) string {
+	hasGlobal := false
+	for _, line := range strings.Split(data, "\n") {
+		if isGlobalHeader(strings.TrimSpace(line)) {
+			hasGlobal = true
+			break
+		}
+	}
+	if !hasGlobal {
+		return data
+	}
+	var top, rest []string
+	hasTop := map[string]bool{}
+	inGlobal := false
+	lines := strings.Split(data, "\n")
+	// first pass: collect existing top-level lines and key names
+	atSection := len(lines)
+	for i, line := range lines {
+		ls := strings.TrimSpace(line)
+		if strings.HasPrefix(ls, "[") {
+			atSection = i
+			break
+		}
+		top = append(top, line)
+		if j := strings.Index(ls, "="); j >= 0 {
+			hasTop[strings.TrimSpace(ls[:j])] = true
+		}
+	}
+	// second pass: drop the [global] header, lift miro's keys unless already set
+	for _, line := range lines[atSection:] {
+		ls := strings.TrimSpace(line)
+		if strings.HasPrefix(ls, "[") {
+			if isGlobalHeader(ls) {
+				inGlobal = true
+				continue
+			}
+			inGlobal = false
+			rest = append(rest, line)
+			continue
+		}
+		if inGlobal {
+			i := strings.Index(ls, "=")
+			if i < 0 {
+				continue
+			}
+			k := strings.TrimSpace(ls[:i])
+			if k == "" || hasTop[k] || !uvKnownGlobalKeys[k] {
+				continue
+			}
+			hasTop[k] = true
+			top = append(top, ls)
+			continue
+		}
+		rest = append(rest, line)
+	}
+	for len(top) > 0 && strings.TrimSpace(top[0]) == "" {
+		top = top[1:]
+	}
+	for len(top) > 0 && strings.TrimSpace(top[len(top)-1]) == "" {
+		top = top[:len(top)-1]
+	}
+	for len(rest) > 0 && strings.TrimSpace(rest[0]) == "" {
+		rest = rest[1:]
+	}
+	for len(rest) > 0 && strings.TrimSpace(rest[len(rest)-1]) == "" {
+		rest = rest[:len(rest)-1]
+	}
+	out := strings.Join(top, "\n")
+	if len(rest) > 0 {
+		if out != "" {
+			out += "\n\n"
+		}
+		out += strings.Join(rest, "\n")
+	}
+	if out != "" && !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	return out
+}
+
+// uvTomlGet reads a top-level string key from uv.toml, tolerating a legacy
+// [global] table.
 func uvTomlGet(path, key string) (string, error) {
 	data, err := readFile(path)
 	if err != nil {
 		return "", err
 	}
+	data = flattenUvGlobal(data)
 	for _, line := range strings.Split(data, "\n") {
 		ls := strings.TrimSpace(line)
 		if strings.HasPrefix(ls, "[") {
-			break // keys are top-level only; stop at first section
+			break // top-level keys only; stop at first section
 		}
 		if i := strings.Index(ls, "="); i >= 0 && strings.TrimSpace(ls[:i]) == key {
 			return strings.Trim(strings.TrimSpace(ls[i+1:]), `"`), nil
@@ -727,7 +827,11 @@ func uvTomlGet(path, key string) (string, error) {
 
 // uvTomlSet sets a top-level string key in uv.toml, preserving other content.
 func uvTomlSet(path, key, value string) error {
-	data, _ := readFile(path)
+	data, err := readFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	data = flattenUvGlobal(data)
 	var out []string
 	replaced := false
 	for _, line := range strings.Split(data, "\n") {
@@ -742,30 +846,44 @@ func uvTomlSet(path, key, value string) error {
 		out = append(out, line)
 	}
 	if !replaced {
-		// insert before the first section header (or append at end)
-		idx := len(out)
+		// top-level keys must precede the first section header
+		newline := key + " = \"" + value + "\""
+		idx := -1
 		for i, l := range out {
 			if strings.HasPrefix(strings.TrimSpace(l), "[") {
 				idx = i
 				break
 			}
 		}
-		newline := key + " = \"" + value + "\""
-		out = append(out[:idx:idx], newline)
-		out = append(out, out[idx:]...)
+		if idx >= 0 {
+			out = append(out[:idx:idx], newline)
+			out = append(out, out[idx:]...)
+		} else {
+			// drop trailing empty lines, append after the last key
+			for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+				out = out[:len(out)-1]
+			}
+			out = append(out, newline, "")
+		}
 	}
 	return writeFile(path, strings.Join(out, "\n"))
 }
 
-// uvTomlRemove drops a top-level key line from uv.toml.
-func uvTomlRemove(path, key string) bool {
+// uvTomlRemove drops a top-level key from uv.toml. It also persists a
+// repaired file when a legacy [global] table was flattened. The bool reports
+// whether the key was present.
+func uvTomlRemove(path, key string) (bool, error) {
 	data, err := readFile(path)
 	if err != nil {
-		return false
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
 	}
+	flat := flattenUvGlobal(data)
 	var out []string
 	removed := false
-	for _, line := range strings.Split(data, "\n") {
+	for _, line := range strings.Split(flat, "\n") {
 		ls := strings.TrimSpace(line)
 		if !strings.HasPrefix(ls, "[") {
 			if i := strings.Index(ls, "="); i >= 0 && strings.TrimSpace(ls[:i]) == key {
@@ -775,11 +893,13 @@ func uvTomlRemove(path, key string) bool {
 		}
 		out = append(out, line)
 	}
-	if !removed {
-		return false
+	if !removed && flat == data {
+		return false, nil
 	}
-	_ = writeFile(path, strings.Join(out, "\n"))
-	return true
+	if err := writeFile(path, strings.Join(out, "\n")); err != nil {
+		return removed, err
+	}
+	return removed, nil
 }
 
 // avoid unused import warnings on some build tags

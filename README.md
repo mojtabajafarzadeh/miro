@@ -79,7 +79,8 @@ TUI keys:
 | `p` | ping all mirrors |
 | `r` | refresh configured mirrors |
 | `esc` | back |
-| `q` / `Ctrl+c` | quit (works in every screen) |
+| `Ctrl+c` | quit (works in every screen) |
+| `q` | quit from the tool list; in a tool's detail screen it goes back to the list (typing `q` in a text field enters the letter) |
 
 ## Proxies
 
@@ -98,7 +99,8 @@ Enter on a proxy there reports that instead of writing anything.
 
 Before **every** change (apply, unset, `miro auto`), miro snapshots the tool's
 config files to its config dir's `backups/<tool>-<timestamp>/` (`~/.config/miro/`
-on Linux, `%APPDATA%\miro\` on Windows). `b` in the TUI or
+on Linux, `%APPDATA%\miro\` on Windows), including each file's permission bits
+(so a `0600` `.npmrc` stays `0600`). `b` in the TUI or
 `miro rollback <tool>` restores the newest snapshot byte-for-byte, deleting
 files that did not exist at snapshot time. A safety snapshot is taken before
 each rollback, so a rollback is itself undoable.
@@ -112,6 +114,10 @@ each rollback, so a rollback is itself undoable.
   a warning — re-run elevated (`sudo miro`, or as Administrator on Windows) to
   use them. On Windows, `apt` is hidden and `docker` writes
   `%USERPROFILE%\.docker\daemon.json` (restart Docker Desktop).
+- `apt` unset restores the original `ubuntu.sources`/`debian.sources` that
+  miro found: the first apply archives a copy under `/etc/apt/miro-orig/`
+  (included in miro's snapshots), and `u` puts it back (or removes the file
+  when miro created it from scratch). Files miro did not write are left alone.
 - `npx` shares npm's registry, so setting npm covers both.
 - If `HTTP_PROXY`/`HTTPS_PROXY` is set, a notice in the list shows that ping
   traffic routes via that proxy (per-mirror `NO_PROXY` exclusions honored).
@@ -119,8 +125,12 @@ each rollback, so a rollback is itself undoable.
   pip `~/.config/pip/pip.conf` (`%APPDATA%\pip\pip.ini`), npm `~/.npmrc`,
   bun `~/.bunfig.toml`, cargo `~/.cargo/config.toml`, composer
   `~/.config/composer/config.json` (`%APPDATA%\Composer\config.json`),
-  go `go env -w` (`~/.config/go/env` / `%LOCALAPPDATA%\go\env`), apt
+  go `go env -w` (`$XDG_CONFIG_HOME/go/env` or `~/.config/go/env`, or `$GOENV`
+  if set / `%APPDATA%\go\env` on Windows), apt
   `/etc/apt/sources.list.d/*` (Linux only), docker `/etc/docker/daemon.json`
-  (`%USERPROFILE%\.docker\daemon.json`), uv `~/.config/uv/uv.toml`
-  (`%APPDATA%\uv\uv.toml`), conda `~/.condarc`, mamba `~/.condarc`,
-  micromamba `~/.mambarc`.
+  (`%USERPROFILE%\.docker\daemon.json`), uv `~/.config/uv/uv.toml` or
+  `$UV_CONFIG_FILE` (`%APPDATA%\uv\uv.toml`), conda `~/.condarc`, mamba
+  `~/.condarc`, micromamba `~/.mambarc`. Unix paths honor `$XDG_CONFIG_HOME`.
+- `uv.toml` is written with top-level keys (`index-url`, `http-proxy`,
+  `https-proxy`); a legacy `[global]` table left by older builds is repaired
+  automatically on the next read/write.

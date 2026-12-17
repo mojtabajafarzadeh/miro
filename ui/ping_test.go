@@ -24,9 +24,9 @@ func TestPingDisplayed(t *testing.T) {
 		m = mm.(Model)
 	}
 
-	// deliver results for all mirrors
+	// deliver results for all mirrors (tagged with the current ping round)
 	for i := range m.pings {
-		if mm, _ = m.Update(pingMsg{idx: i, d: 50 * time.Millisecond}); mm != nil {
+		if mm, _ = m.Update(pingMsg{seq: m.pingSeq, idx: i, d: 50 * time.Millisecond}); mm != nil {
 			m = mm.(Model)
 		}
 	}

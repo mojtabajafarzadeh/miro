@@ -25,7 +25,8 @@ type BackupInfo struct {
 type snapshotMeta struct {
 	Tool    string            `json:"tool"`
 	Created string            `json:"created"`
-	Files   map[string]string `json:"files"` // original path -> stored name ("__absent__" if missing)
+	Files   map[string]string `json:"files"`           // original path -> stored name ("__absent__" if missing)
+	Modes   map[string]uint32 `json:"modes,omitempty"` // original path -> original permission bits
 }
 
 const absentMarker = "__absent__"
@@ -62,7 +63,7 @@ func Snapshot(t Tool) (BackupInfo, error) {
 		}
 	}
 	created := time.Now().UTC()
-	meta := snapshotMeta{Tool: t.Name, Created: created.Format(time.RFC3339Nano), Files: map[string]string{}}
+	meta := snapshotMeta{Tool: t.Name, Created: created.Format(time.RFC3339Nano), Files: map[string]string{}, Modes: map[string]uint32{}}
 	for i, f := range t.Files {
 		name := fmt.Sprintf("f%d", i)
 		data, err := os.ReadFile(f)
@@ -71,12 +72,22 @@ func Snapshot(t Tool) (BackupInfo, error) {
 				meta.Files[f] = absentMarker
 				continue
 			}
-			return BackupInfo{}, fmt.Errorf("snapshot %s: %w", f, err)
+			return BackupInfo{Tool: t.Name}, fmt.Errorf("snapshot %s: %w", f, err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
-			return BackupInfo{}, err
+		// Preserve the original permission bits both in the snapshot copy
+		// (config files such as .npmrc may hold tokens and be 0600) and in
+		// the metadata so rollback restores exactly the same mode.
+		perm := os.FileMode(0o644)
+		if info, serr := os.Stat(f); serr == nil {
+			perm = info.Mode().Perm()
+		}
+		if err := writeFileMode(filepath.Join(dir, name), data, perm); err != nil {
+			return BackupInfo{Tool: t.Name}, err
 		}
 		meta.Files[f] = name
+		if perm != 0o644 {
+			meta.Modes[f] = uint32(perm)
+		}
 	}
 	b, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
@@ -181,7 +192,13 @@ func Rollback(t Tool) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			if err := writeFile(orig, string(data)); err != nil {
+			if mode, ok := m.Modes[orig]; ok && mode != 0 {
+				if err := writeFileMode(orig, data, os.FileMode(mode).Perm()); err != nil {
+					return "", err
+				}
+			} else if err := writeFile(orig, string(data)); err != nil {
+				// Old snapshot without recorded mode: plain write keeps an
+				// existing file's mode and creates new files 0644.
 				return "", err
 			}
 		}

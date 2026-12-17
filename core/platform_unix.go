@@ -31,23 +31,40 @@ func appDataDir() string { return "" }
 
 func localAppDataDir() string { return "" }
 
+// xdgConfigHome returns $XDG_CONFIG_HOME or ~/.config. Tools like uv, pip
+// and composer follow XDG on Unix (uv uses ~/.config on macOS too).
+func xdgConfigHome() string {
+	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
+		return d
+	}
+	return filepath.Join(home(), ".config")
+}
+
 func pipConfigFiles() []string {
 	return []string{
-		filepath.Join(home(), ".config", "pip", "pip.conf"),
+		filepath.Join(xdgConfigHome(), "pip", "pip.conf"),
 		filepath.Join(home(), ".pip", "pip.conf"),
 	}
 }
 
 func composerConfigFile() string {
-	return filepath.Join(home(), ".config", "composer", "config.json")
+	return filepath.Join(xdgConfigHome(), "composer", "config.json")
 }
 
 func uvConfigFile() string {
-	return filepath.Join(home(), ".config", "uv", "uv.toml")
+	if f := os.Getenv("UV_CONFIG_FILE"); f != "" {
+		return f
+	}
+	return filepath.Join(xdgConfigHome(), "uv", "uv.toml")
 }
 
+// goEnvFile mirrors Go's own `go env` lookup: $GOENV if set (except "off"),
+// else os.UserConfigDir()/go/env (i.e. $XDG_CONFIG_HOME/go/env or ~/.config/go/env).
 func goEnvFile() string {
-	return filepath.Join(home(), ".config", "go", "env")
+	if f := os.Getenv("GOENV"); f != "" && f != "off" {
+		return f
+	}
+	return filepath.Join(configHome(), "go", "env")
 }
 
 func dockerDaemonFile() string { return "/etc/docker/daemon.json" }

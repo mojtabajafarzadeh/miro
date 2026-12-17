@@ -63,6 +63,18 @@ func writeFile(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
 }
 
+// writeFileMode writes content to path with an exact permission mode
+// (unaffected by umask and applied even when the file already exists).
+func writeFileMode(path string, data []byte, perm os.FileMode) error {
+	if err := ensureParent(path); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, data, perm); err != nil {
+		return err
+	}
+	return os.Chmod(path, perm)
+}
+
 // readFile returns trimmed file contents or error.
 func readFile(path string) (string, error) {
 	b, err := os.ReadFile(path)

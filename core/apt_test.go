@@ -3,6 +3,8 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -67,5 +69,126 @@ func TestAptHasIranianMirrors(t *testing.T) {
 		if !found[want] {
 			t.Fatalf("missing apt mirror %s", want)
 		}
+	}
+}
+
+// TestAptUnsetRestoresOriginal covers the archive/restore helpers: a
+// pre-existing sources file (the distro default) must be restored, a file
+// miro created from scratch must be removed, and an unmanaged file untouched.
+func TestAptUnsetRestoresOriginal(t *testing.T) {
+	oldDir := aptOrigDir
+	aptOrigDir = t.TempDir()
+	defer func() { aptOrigDir = oldDir }()
+
+	work := t.TempDir()
+	target := filepath.Join(work, "ubuntu.sources")
+	original := "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble noble-updates\n"
+	if err := os.WriteFile(target, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// first apply archives the original once
+	if err := aptArchiveOriginal(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(target, aptMarkerLine+"\n"+aptDeb822("https://mirrors.aliyun.com/ubuntu", "noble", "main")); err != nil {
+		t.Fatal(err)
+	}
+	// second apply must not overwrite the archive with miro's own output
+	if err := aptArchiveOriginal(target); err != nil {
+		t.Fatal(err)
+	}
+	origData, err := os.ReadFile(aptOrigFile(target))
+	if err != nil || string(origData) != original {
+		t.Fatalf("archive wrong: %q, %v", origData, err)
+	}
+
+	msg, err := aptRestoreOriginal(target)
+	if err != nil || msg == "" {
+		t.Fatalf("restore failed: %q, %v", msg, err)
+	}
+	got, _ := os.ReadFile(target)
+	if string(got) != original {
+		t.Fatalf("original not restored:\n%s", got)
+	}
+	if _, err := os.Stat(aptOrigFile(target)); !os.IsNotExist(err) {
+		t.Fatal("archive should be cleared after restore")
+	}
+	// nothing left to unset
+	if msg, err := aptRestoreOriginal(target); err != nil || msg != "" {
+		t.Fatalf("second restore should be a no-op: %q, %v", msg, err)
+	}
+
+	// file absent before miro wrote it: unset removes it and leaves no trace
+	absentTarget := filepath.Join(work, "debian.sources")
+	if err := aptArchiveOriginal(absentTarget); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(absentTarget, aptMarkerLine+"\n"+aptDeb822("https://mirrors.aliyun.com/debian", "bookworm", "main")); err != nil {
+		t.Fatal(err)
+	}
+	if msg, err := aptRestoreOriginal(absentTarget); err != nil || msg == "" {
+		t.Fatalf("remove failed: %q, %v", msg, err)
+	}
+	if _, err := os.Stat(absentTarget); !os.IsNotExist(err) {
+		t.Fatal("miro-created file should be removed on unset")
+	}
+	if _, err := os.Stat(aptAbsentFile(absentTarget)); !os.IsNotExist(err) {
+		t.Fatal("absent marker should be cleared")
+	}
+
+	// unmanaged file without archive: left alone
+	unmanaged := filepath.Join(work, "custom.sources")
+	if err := os.WriteFile(unmanaged, []byte("Types: deb\nURIs: http://example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if msg, err := aptRestoreOriginal(unmanaged); err != nil || msg != "" {
+		t.Fatalf("unmanaged file must be left alone: %q, %v", msg, err)
+	}
+	if _, err := os.Stat(unmanaged); err != nil {
+		t.Fatal("unmanaged file was touched")
+	}
+
+	// cloud-init replaced miro's file with a real one: unset must NOT clobber
+	// it with the stale archive; the stale archive is dropped instead
+	replaced := filepath.Join(work, "replaced.sources")
+	if err := os.WriteFile(replaced, []byte("old-default\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := aptArchiveOriginal(replaced); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(replaced, aptMarkerLine+"\nmiro-content\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replaced, []byte("cloud-init generated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if msg, err := aptRestoreOriginal(replaced); err != nil || msg != "" {
+		t.Fatalf("must not clobber a non-miro file: %q, %v", msg, err)
+	}
+	if got, _ := os.ReadFile(replaced); string(got) != "cloud-init generated\n" {
+		t.Fatalf("non-miro file clobbered: %q", got)
+	}
+	if _, err := os.Stat(aptOrigFile(replaced)); !os.IsNotExist(err) {
+		t.Fatal("stale archive should have been dropped")
+	}
+
+	// after cloud-init replaced the file, the next apply archives the new file
+	// (not the stale original) and unset restores it
+	if err := aptArchiveOriginal(replaced); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(aptOrigFile(replaced)); string(got) != "cloud-init generated\n" {
+		t.Fatalf("new original not archived: %q", got)
+	}
+	if err := writeFile(replaced, aptMarkerLine+"\nmiro2\n"); err != nil {
+		t.Fatal(err)
+	}
+	if msg, err := aptRestoreOriginal(replaced); err != nil || msg == "" {
+		t.Fatalf("restore failed: %q, %v", msg, err)
+	}
+	if got, _ := os.ReadFile(replaced); string(got) != "cloud-init generated\n" {
+		t.Fatalf("restored wrong content: %q", got)
 	}
 }
