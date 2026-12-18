@@ -127,7 +127,8 @@ each rollback, so a rollback is itself undoable.
 
   - **WSL**: disables WSL's own generation in `/etc/wsl.conf`
     (`[network] generateResolvConf = false`) and writes `/etc/resolv.conf`.
-    `u` restores the recorded `generateResolvConf` value and nameservers.
+    `u` restores the recorded `generateResolvConf` value and the previous
+    `resolv.conf`.
   - **systemd-resolved**, only when `/etc/resolv.conf` is resolved's own file
     (stub/uplink/static, checked by inode like resolved itself does) or points
     at the stub `127.0.0.53`. In `foreign` mode resolved does not serve
@@ -136,35 +137,68 @@ each rollback, so a rollback is itself undoable.
     (`DNS=`, `DNS=<server>`, `Domains=`, `Domains=~.`, `DNSOverTLS=no`) and runs
     `systemctl restart systemd-resolved` (resolved has no reload). `u` removes
     the drop-in and restarts; your own `resolved.conf` and drop-ins are never
-    edited. A drop-in sorting after `99miro.conf` can override it.
+    edited. A drop-in sorting after `99miro.conf` can override it. If the
+    restart fails, the previous drop-in (or its absence) is put back and the
+    service is restarted again, so a bad change is not left on disk.
   - **NetworkManager**: `nmcli connection modify` on the connection of the
     default-route interface, IPv4 addresses in `ipv4.dns` and IPv6 in
-    `ipv6.dns`, `ignore-auto-dns=yes` so DHCP servers are not mixed in, then
-    `nmcli connection up`. `u` restores the recorded per-family lists (or
-    resets to automatic DNS).
+    `ipv6.dns`, then `nmcli connection up`. Both `ipv4.ignore-auto-dns` and
+    `ipv6.ignore-auto-dns` are set to `yes` on apply: the built-in servers are
+    IPv4-only, so without the IPv6 flag the router's RA/DHCPv6 resolvers
+    would be mixed in alongside miro's server (and leak queries past
+    Shecan-style bypass). `u` restores the recorded per-family lists and the
+    original `ignore-auto-dns` flags of both families (or resets to automatic
+    DNS when nothing was recorded).
   - **netplan**: writes `/etc/netplan/0-miro-dns.yaml` (0600) for the
     default-route interface with `nameservers.addresses` and
-    `dhcp4/6-overrides.use-dns: false`, then runs `netplan apply`. Wi-Fi
-    interfaces get `access-points` stubs for the SSIDs already configured
-    (netplan requires an access-points block in the drop-in; the base file's
-    credentials win when merged). netplan merges nameserver lists, so static
-    servers from your base files may remain after miro's; `u` removes the
-    drop-in and applies.
+    `dhcp4/6-overrides.use-dns: false`. The interface ID is the real netplan
+    ID from `netplan get` (the kernel name, an ID whose `set-name` is the
+    interface, or an ID whose `match` name glob / macaddress matches it),
+    not the kernel name: cloud-init images often key the NIC as e.g.
+    `netplan-ens3`, and a second definition for the same card would conflict.
+    Wi-Fi interfaces get `access-points` stubs for the SSIDs already
+    configured (netplan requires an access-points block in the drop-in; the
+    base file's credentials win when merged). Before applying, miro runs
+    `netplan generate` to validate the merged config and then `netplan apply`;
+    if either fails the drop-in is put back to its previous state (or
+    removed) and netplan is applied again. netplan merges nameserver lists,
+    so static servers from your base files may remain after miro's; `u`
+    removes the drop-in and applies (restoring it on failure).
   - **plain `/etc/resolv.conf`**: written directly (no `resolvconf` call); `u`
-    restores the exact previous file contents and mode.
+    restores the exact previous file contents and mode. When no previous file
+    was recorded, `u` leaves `/etc/resolv.conf` untouched rather than writing
+    an empty one (no DNS), and just forgets the state.
 
   On macOS it uses `networksetup` on every enabled network service (`u`
-  restores each service's own servers); on Windows it uses PowerShell's
-  `Set-DnsClientServerAddress` on the default-route interface (`u` restores
-  the recorded static servers, or resets to DHCP). It needs elevated rights on
-  all platforms. The latency shown next to each DNS entry is the response
-  time of a real DNS query sent to that server (not an HTTP request). The
-  pre-miro state is recorded in `dns-state.json` in miro's config dir, and
-  only after an apply succeeds. HTTP proxies are not listed for `dns` because
-  they do not apply to DNS traffic. Rollback restores files and then asks the
-  backend to reload (restart resolved, `netplan apply`, `nmcli connection
-  up`); on Windows DNS lives in per-interface settings rather than snapshot
-  files, so rollback cannot restore it.
+  restores each service's own servers). On Windows it works on the
+  default-route interface through PowerShell and netsh: the static server
+  lists are read from the interface's registry keys (`NameServer` under
+  `Tcpip`/`Tcpip6\Parameters\Interfaces\{GUID}`), because
+  `Get-DnsClientServerAddress` also lists DHCP-provided servers and cannot
+  tell them apart. Apply sets IPv4 statically to the server and gives IPv6 an
+  empty static list (`netsh interface ipv6 set dnsservers source=static
+  address=none`), so router-advertised IPv6 resolvers are not mixed in; `u`
+  puts each family back to its recorded static servers or to DHCP
+  (`source=dhcp`). This Windows path is written against the documented
+  cmdlets and registry layout and has not been verified on a live Windows
+  machine yet. DNS needs elevated rights on all platforms. The latency shown
+  next to each DNS entry is the response time of a real DNS query sent to
+  that server (not an HTTP request). The pre-miro state is recorded in
+  `dns-state.json` in miro's config dir, and only after an apply succeeds.
+  The state also records which backend applied the change; if detection picks
+  a different backend at unset time (e.g. systemd-resolved was stopped), `u`
+  refuses and changes nothing rather than restoring a resolved original
+  through the wrong backend. HTTP proxies are not listed for `dns` because
+  they do not apply to DNS traffic. Rollback restores snapshot files and then
+  asks the backend to reload (restart resolved, `netplan apply`); for
+  NetworkManager, macOS and Windows the DNS settings live outside the
+  snapshot files, so rollback restores the pre-miro DNS from `dns-state.json`
+  and clears the state.
+- Under sudo (`sudo miro`), miro uses the invoking user's home and config
+  directory (`SUDO_USER` in `/etc/passwd`) instead of root's, so custom
+  mirrors, backups, `dns-state.json` and per-tool config files such as
+  `.npmrc` are the same whether miro runs with or without sudo; files miro
+  creates in the user's home are handed back to that user.
 - If `HTTP_PROXY`/`HTTPS_PROXY` is set, a notice in the list shows that ping
   traffic routes via that proxy (per-mirror `NO_PROXY` exclusions honored).
 - Config files written (Linux paths; Windows equivalents in parentheses):

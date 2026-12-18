@@ -118,7 +118,7 @@ func dnsApply(url string) (string, error) {
 			return "", err
 		}
 	}
-	st := dnsState{PerSvc: pre, Known: known}
+	st := dnsState{PerSvc: pre, Known: known, Backend: "networksetup"}
 	for _, svc := range services {
 		if servers := pre[svc]; len(servers) > 0 {
 			st.Original = servers[0]
@@ -178,3 +178,17 @@ func dnsUnset() (string, error) {
 // dnsReload is a no-op on macOS: networksetup applies immediately and the
 // per-service DNS lives in system preferences, not in files (see README).
 func dnsReload() error { return nil }
+
+// dnsRollbackState restores the pre-miro DNS from dns-state.json (this
+// backend keeps its configuration outside the snapshot files) and clears the
+// state; without recorded state there is nothing to roll back to.
+func dnsRollbackState() (string, error) {
+	st, ok := loadDNSStateFull()
+	if !ok {
+		return "", fmt.Errorf("no DNS state to roll back")
+	}
+	if st.Backend != "" && st.Backend != "networksetup" {
+		return "", fmt.Errorf("DNS state was recorded by %s, not %s", st.Backend, "networksetup")
+	}
+	return dnsUnset()
+}

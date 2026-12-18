@@ -48,6 +48,7 @@ func Snapshot(t Tool) (BackupInfo, error) {
 	if err := os.MkdirAll(backupDir(), 0o755); err != nil {
 		return BackupInfo{}, err
 	}
+	chownIfSudo(backupDir())
 	// Create the snapshot directory with Mkdir (not MkdirAll): on the rare
 	// name collision, retry with a fresh timestamp instead of overwriting
 	// the existing snapshot's files.
@@ -96,6 +97,8 @@ func Snapshot(t Tool) (BackupInfo, error) {
 	if err := os.WriteFile(filepath.Join(dir, "meta.json"), b, 0o644); err != nil {
 		return BackupInfo{}, err
 	}
+	chownIfSudo(dir)
+	chownIfSudo(filepath.Join(dir, "meta.json"))
 	files := make([]string, 0, len(meta.Files))
 	for f := range meta.Files {
 		files = append(files, f)
@@ -158,6 +161,15 @@ func HasBackups(tool string) bool {
 // fresh snapshot named <tool>-pre-rollback-<ts> so the rollback itself is
 // undoable (the old snapshot stays untouched in the stack).
 func Rollback(t Tool) (string, error) {
+	if t.RollbackState != nil {
+		return t.RollbackState()
+	}
+	return rollbackSnapshot(t)
+}
+
+// rollbackSnapshot is Rollback's file-snapshot path, used directly by tools
+// whose RollbackState hook delegates here for file-backed backends.
+func rollbackSnapshot(t Tool) (string, error) {
 	list, err := ListBackups(t.Name)
 	if err != nil {
 		return "", err

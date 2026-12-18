@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,6 +38,13 @@ type Tool struct {
 	// cache their config (systemd-resolved, netplan, NetworkManager, ...)
 	// pick up the restored file. nil when files take effect by themselves.
 	Reload func() error
+	// RollbackState, when non-nil, replaces the file-snapshot rollback with a
+	// state-based restore. Tools whose change lives outside the snapshot
+	// files (dns on NetworkManager, macOS and Windows) set it: rolling back
+	// means undoing miro's change from the recorded state, since restoring
+	// the snapshot alone would only restore dns-state.json and leave the
+	// system DNS untouched.
+	RollbackState func() (string, error)
 	// Ping measures the latency of one entry. nil means the default HTTP
 	// ping of the entry's URL; tools like dns override it with a real DNS
 	// query so the number reflects query response time.
@@ -45,13 +53,82 @@ type Tool struct {
 
 // IsRoot is defined per-platform in platform_unix.go / platform_windows.go.
 
-// home returns the current user's home directory.
+// home returns the current user's home directory. Under sudo it is the
+// invoking user's home, not root's: miro run as `miro` and as `sudo miro`
+// must read and write the same tool configs (~/.npmrc, ~/.cargo/config.toml,
+// ...) and the same miro config dir (see homeFor).
 func home() string {
 	h, err := os.UserHomeDir()
 	if err != nil {
-		return "."
+		h = "."
 	}
-	return h
+	return homeFor(h, sudoUser())
+}
+
+// sudoIdentity is the user that invoked sudo (nil when not under sudo).
+type sudoIdentity struct {
+	name string
+	home string
+	uid  int
+	gid  int
+}
+
+// readPasswd returns the contents of /etc/passwd ("" on Windows or when
+// unreadable).
+func readPasswd() string {
+	b, err := os.ReadFile("/etc/passwd")
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// lookupSudoUser resolves a sudo-invoked user from /etc/passwd contents and
+// the SUDO_UID/SUDO_GID environment values. Numeric ids come from the
+// environment when valid, else from the passwd entry.
+func lookupSudoUser(name, sudoUID, sudoGID, passwd string) *sudoIdentity {
+	fields := passwdFields(passwd, name)
+	if fields == nil {
+		return nil
+	}
+	id := &sudoIdentity{name: name, home: fields[5]}
+	if uid, err := strconv.Atoi(sudoUID); err == nil && uid > 0 {
+		id.uid = uid
+	} else if uid, err := strconv.Atoi(fields[2]); err == nil {
+		id.uid = uid
+	}
+	if gid, err := strconv.Atoi(sudoGID); err == nil && gid > 0 {
+		id.gid = gid
+	} else if gid, err := strconv.Atoi(fields[3]); err == nil {
+		id.gid = gid
+	}
+	if id.home == "" {
+		return nil
+	}
+	return id
+}
+
+// passwdFields returns the ':'-separated fields of name's /etc/passwd entry.
+func passwdFields(passwd, name string) []string {
+	for _, line := range strings.Split(passwd, "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Split(line, ":")
+		if len(f) >= 6 && f[0] == name {
+			return f
+		}
+	}
+	return nil
+}
+
+// homeFor returns the home directory to use given the process's home and the
+// invoking sudo user (nil when not under sudo).
+func homeFor(procHome string, sudo *sudoIdentity) string {
+	if sudo != nil && sudo.home != "" {
+		return sudo.home
+	}
+	return procHome
 }
 
 // sh runs a command and returns combined output. Platform-specific launching
@@ -70,7 +147,11 @@ func writeFile(path, content string) error {
 	if err := ensureParent(path); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(content), 0o644)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return err
+	}
+	chownIfSudo(path)
+	return nil
 }
 
 // writeFileMode writes content to path with an exact permission mode
@@ -82,7 +163,11 @@ func writeFileMode(path string, data []byte, perm os.FileMode) error {
 	if err := os.WriteFile(path, data, perm); err != nil {
 		return err
 	}
-	return os.Chmod(path, perm)
+	if err := os.Chmod(path, perm); err != nil {
+		return err
+	}
+	chownIfSudo(path)
+	return nil
 }
 
 // readFile returns trimmed file contents or error.

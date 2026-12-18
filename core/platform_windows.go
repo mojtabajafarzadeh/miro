@@ -149,3 +149,10 @@ func baseTools() []Tool {
 		dnsTool(),
 	}
 }
+
+// Windows has no sudo: these exist so shared code compiles.
+func sudoUser() *sudoIdentity { return nil }
+
+func chownToSudo(string) {}
+
+func chownIfSudo(string) {}

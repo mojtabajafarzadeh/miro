@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -19,6 +20,17 @@ type dnsState struct {
 	Original string              `json:"original"`             // pre-miro DNS servers (space separated; "" = none)
 	Known    bool                `json:"known"`                // false when the original could not be read
 	PerSvc   map[string][]string `json:"perService,omitempty"` // macOS: DNS per network service; Linux NM: per family ("ipv4"/"ipv6")
+	// Backend is the kind of backend that applied the change (wsl, resolved,
+	// networkmanager, netplan, resolvconf, or the macOS/Windows backends).
+	// Unset only touches that backend: if detection now picks a different
+	// one, the recorded original belongs to somewhere else and must not be
+	// applied here (or the wrong files cleared).
+	Backend string `json:"backend,omitempty"`
+	// NMIgnoreV4/NMIgnoreV6 are the NetworkManager connection's
+	// ipv4.ignore-auto-dns/ipv6.ignore-auto-dns before miro set both to yes
+	// (nil = not recorded, e.g. state from an older version).
+	NMIgnoreV4 *bool `json:"nmIgnoreV4,omitempty"`
+	NMIgnoreV6 *bool `json:"nmIgnoreV6,omitempty"`
 	// WSLGen is wsl.conf generateResolvConf before miro changed it (nil =
 	// key was absent, which means the default true).
 	WSLGen *bool `json:"wslGenerate,omitempty"`
@@ -54,6 +66,12 @@ func saveDNSStateFull(st dnsState) {
 // behind.
 func commitDNSState(st dnsState) {
 	if _, err := readFile(dnsStateFile()); err == nil {
+		// Keep a recorded original, but record the backend that actually
+		// applied the latest change so unset checks the right one.
+		if cur, ok := loadDNSStateFull(); ok && cur.Backend == "" && st.Backend != "" {
+			cur.Backend = st.Backend
+			_ = writeJSON(dnsStateFile(), cur)
+		}
 		return
 	}
 	_ = writeJSON(dnsStateFile(), st)
@@ -115,10 +133,101 @@ func dnsTool() Tool {
 		Apply:     dnsApply,
 		Unset:     dnsUnset,
 		Reload:    dnsReload,
+		// Snapshot rollback only restores files; for backends whose DNS
+		// lives outside them (NetworkManager, macOS, Windows) it would restore
+		// dns-state.json and report success without touching DNS. Those roll
+		// back from the recorded state (restore the pre-miro DNS and clear
+		// the state); file-backed backends keep the snapshot rollback.
+		RollbackState: dnsRollbackState,
 		// Latency is the response time of a real DNS query sent to the
 		// server, not an HTTP request to its address.
 		Ping: func(m Mirror) (time.Duration, error) { return PingDNS(m.URL) },
 	}
+}
+
+// winStaticRegPath is the registry key holding the interface's static DNS
+// list for one family (IPv4 -> Tcpip, IPv6 -> Tcpip6).
+func winStaticRegPath(guid, family string) string {
+	service := "Tcpip"
+	if family == "IPv6" {
+		service = "Tcpip6"
+	}
+	return `HKLM:\SYSTEM\CurrentControlSet\Services\` + service + `\Parameters\Interfaces\` + guid
+}
+
+// parseWinStaticDNS splits a registry NameServer value into addresses. The
+// value is a space-separated list (commas tolerated); empty means DHCP.
+func parseWinStaticDNS(v string) []string {
+	return strings.Fields(strings.NewReplacer(",", " ", ";", " ").Replace(v))
+}
+
+// winNetshSet builds the netsh commands that put one family into the given
+// static state: the first server with "set dnsservers", later entries with
+// "add dnsservers". name='<idx>' selects the interface by index; validate=no
+// skips the reachability check netsh otherwise does.
+func winNetshSet(family string, idx string, servers []string) string {
+	fam := winNetshFamily(family)
+	pre := "netsh interface " + fam + " set dnsservers name='" + idx + "'"
+	if len(servers) == 0 {
+		return pre + " source=dhcp"
+	}
+	parts := []string{pre + " source=static address=" + servers[0] + " validate=no"}
+	for _, s := range servers[1:] {
+		parts = append(parts, "netsh interface "+fam+" add dnsservers name='"+idx+"' address="+s+" validate=no")
+	}
+	return strings.Join(parts, " & ")
+}
+
+// winNetshStaticNone is the command that gives a family an empty static list
+// (source=static address=none): static configuration with no servers, so
+// DHCP/RA-provided resolvers are ignored for that family.
+func winNetshStaticNone(family string, idx string) string {
+	return "netsh interface " + winNetshFamily(family) + " set dnsservers name='" + idx + "' source=static address=none validate=no"
+}
+
+// winNetshScript builds the netsh command(s) that put one family into the
+// requested state: DHCP when dhcp is true, an empty static list when servers
+// is empty, otherwise a static list with those servers.
+func winNetshScript(family, idx string, servers []string, dhcp bool) string {
+	switch {
+	case dhcp:
+		return winNetshSet(family, idx, nil)
+	case len(servers) == 0:
+		return winNetshStaticNone(family, idx)
+	default:
+		return winNetshSet(family, idx, servers)
+	}
+}
+
+func winNetshFamily(family string) string {
+	if family == "IPv6" {
+		return "ipv6"
+	}
+	return "ipv4"
+}
+
+// wslPreState builds the state recorded before applyWSL changes anything. The
+// original servers come from the resolv.conf seen before miro's write (never
+// from the file after it has been rewritten).
+func wslPreState(preGenVal string, preGenPresent bool, preResolv string, rerr error) dnsState {
+	var preServers []string
+	if rerr == nil {
+		preServers = parseResolvConfServers(preResolv)
+	}
+	st := dnsState{
+		Original:   strings.Join(preServers, " "),
+		Known:      len(preServers) > 0,
+		ResolvMode: -1,
+		Backend:    "wsl",
+	}
+	if rerr == nil && preResolv != "" {
+		st.ResolvConf = preResolv
+	}
+	if preGenPresent {
+		v := !strings.EqualFold(strings.TrimSpace(preGenVal), "false")
+		st.WSLGen = &v
+	}
+	return st
 }
 
 // normalizeDNS validates a user-entered DNS server and returns the address
@@ -603,30 +712,56 @@ func yamlListItems(out string) []string {
 	return items
 }
 
+// unquoteYAML strips matching single or double quotes from a YAML scalar.
+func unquoteYAML(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		if u, err := strconv.Unquote(s); err == nil {
+			return u
+		}
+		return s[1 : len(s)-1]
+	}
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
+	}
+	return s
+}
+
 // netplanSSIDKeys parses the keys of `netplan get wifis.<iface>.access-points`
 // (a YAML mapping whose keys are the SSIDs), returning the bare SSID names in
 // order. Keys look like `"My WiFi":`, `"OtherNet": {}` or `MyNet:`; nested
-// keys of an access point entry (auth, password, ...) are skipped.
+// keys of an access point entry (auth, password, ...) are skipped. Both the
+// header-less output of `netplan get <interface>.access-points` and a full
+// interface block (with "access-points:" nested under the interface) are
+// accepted.
 func netplanSSIDKeys(out string) []string {
-	var keys []string
+	lines := strings.Split(out, "\n")
 	apIndent := -1
+	startAt := 0
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "access-points:" {
+			apIndent = len(line) - len(strings.TrimLeft(line, " \t"))
+			startAt = i + 1
+			break
+		}
+	}
+	var keys []string
 	childIndent := -1
-	for _, line := range strings.Split(out, "\n") {
+	for _, line := range lines[startAt:] {
 		ls := strings.TrimSpace(line)
 		if ls == "" || ls[0] == '#' {
 			continue
 		}
 		indent := len(line) - len(strings.TrimLeft(line, " \t"))
-		if apIndent < 0 {
-			if ls == "access-points:" {
-				apIndent = indent
-			}
-			continue
-		}
-		if indent <= apIndent {
+		if apIndent >= 0 && indent <= apIndent {
 			break // left the access-points block
 		}
 		if childIndent < 0 {
+			if apIndent < 0 {
+				// Header-less output: the first key's indent is the child
+				// indent and everything shallower/equal ends the block.
+				apIndent = indent - 1
+			}
 			childIndent = indent
 		}
 		if indent != childIndent {
@@ -636,24 +771,7 @@ func netplanSSIDKeys(out string) []string {
 		if i := strings.LastIndex(ls, ":"); i >= 0 {
 			key = ls[:i]
 		}
-		key = strings.TrimSpace(key)
-		if len(key) >= 2 && key[0] == '"' && key[len(key)-1] == '"' {
-			var b strings.Builder
-			esc := false
-			for _, r := range key[1 : len(key)-1] {
-				if esc {
-					b.WriteRune(r)
-					esc = false
-				} else if r == '\\' {
-					esc = true
-				} else {
-					b.WriteRune(r)
-				}
-			}
-			key = b.String()
-		} else if len(key) >= 2 && key[0] == '\'' && key[len(key)-1] == '\'' {
-			key = strings.ReplaceAll(key[1:len(key)-1], "''", "'")
-		}
+		key = unquoteYAML(key)
 		if key != "" {
 			keys = append(keys, key)
 		}

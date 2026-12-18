@@ -61,7 +61,11 @@ func saveStore(s customStore) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(customPath(), string(b)+"\n")
+	if err := writeFile(customPath(), string(b)+"\n"); err != nil {
+		return err
+	}
+	chownIfSudo(CustomDir())
+	return nil
 }
 
 // LoadCustomMirrors returns user-added mirrors keyed by tool name.

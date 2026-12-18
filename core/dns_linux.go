@@ -184,6 +184,45 @@ func writeResolvConfTo(path string, servers []string) error {
 	return nil
 }
 
+// fileBackup remembers a file's exact previous state so a failed apply can
+// put it back.
+type fileBackup struct {
+	path    string
+	existed bool
+	data    []byte
+	mode    os.FileMode
+}
+
+func backupFile(path string) fileBackup {
+	b := fileBackup{path: path}
+	info, err := os.Stat(path)
+	if err != nil {
+		return b
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return b
+	}
+	b.existed = true
+	b.data = data
+	b.mode = info.Mode().Perm()
+	return b
+}
+
+// restore puts the file back to its backed-up state: previous contents and
+// mode, or removes it if it did not exist before.
+func (b fileBackup) restore() {
+	if !b.existed {
+		_ = os.Remove(b.path)
+		return
+	}
+	perm := b.mode
+	if perm == 0 {
+		perm = 0o644
+	}
+	_ = writeFileMode(b.path, b.data, perm)
+}
+
 // ---- WSL ----
 
 // wslCurrent returns the first nameserver in /etc/resolv.conf. WSL's own
@@ -202,6 +241,7 @@ func (b dnsBackend) wslCurrent() (string, error) {
 func (b dnsBackend) applyWSL(servers []string) (string, error) {
 	preGenVal, preGenPresent := wslGenerateSetting()
 	preResolv, rerr := readFile(miroResolvConf)
+	prevConf := backupFile(wslConfFile)
 	data, _ := readFile(wslConfFile)
 	out := setIniValue(data, "network", "generateResolvConf", "false")
 	if err := writeFile(wslConfFile, out); err != nil {
@@ -211,21 +251,10 @@ func (b dnsBackend) applyWSL(servers []string) (string, error) {
 		return "", err
 	}
 	if err := writeResolvConf(servers); err != nil {
+		prevConf.restore()
 		return "", err
 	}
-	st := dnsState{
-		Original:   strings.Join(resolvConfServersIn(miroResolvConf), " "),
-		Known:      len(resolvConfServersIn(miroResolvConf)) > 0,
-		ResolvMode: -1,
-	}
-	if rerr == nil && preResolv != "" {
-		st.ResolvConf = preResolv
-	}
-	if preGenPresent {
-		v := !strings.EqualFold(strings.TrimSpace(preGenVal), "false")
-		st.WSLGen = &v
-	}
-	commitDNSState(st)
+	commitDNSState(wslPreState(preGenVal, preGenPresent, preResolv, rerr))
 	return "wrote " + wslConfFile + " (generateResolvConf=false) and " + miroResolvConf, nil
 }
 
@@ -258,9 +287,11 @@ func (b dnsBackend) unsetWSL() (string, error) {
 			return "", err
 		}
 	}
+	// No recorded resolv.conf: leave the file as it is (WSL regenerates it
+	// once generateResolvConf is restored) instead of clearing it.
 	clearDNSState()
 	msg := "restored " + wslConfFile + " (generateResolvConf=" + fmt.Sprintf("%t", gen) + ")"
-	if ok && (st.ResolvConf != "" || st.Original != "") {
+	if ok && (st.ResolvConf != "" || len(strings.Fields(st.Original)) > 0) {
 		msg += " and " + miroResolvConf
 	}
 	return msg, nil
@@ -283,10 +314,13 @@ func (b dnsBackend) unsetWSL() (string, error) {
 // DoT hostname.
 func (b dnsBackend) applyResolved(servers []string) (string, error) {
 	if len(servers) == 0 {
+		prev := backupFile(resolvedDropIn)
 		if err := os.Remove(resolvedDropIn); err != nil && !os.IsNotExist(err) {
 			return "", err
 		}
 		if _, err := sh("systemctl", "restart", "systemd-resolved"); err != nil {
+			prev.restore()
+			_, _ = sh("systemctl", "restart", "systemd-resolved")
 			return "", fmt.Errorf("systemctl restart systemd-resolved failed: %v", err)
 		}
 		return "removed " + resolvedDropIn + " and restarted systemd-resolved", nil
@@ -300,6 +334,7 @@ func (b dnsBackend) applyResolved(servers []string) (string, error) {
 		preDNS = effectiveResolvedDNS(readAll(pre))
 	}
 	content := "[Resolve]\nDNS=\nDNS=" + strings.Join(servers, " ") + "\nDomains=\nDomains=~.\nDNSOverTLS=no\n"
+	prev := backupFile(resolvedDropIn)
 	if err := writeFileMode(resolvedDropIn, []byte(content), 0o644); err != nil {
 		if os.IsPermission(err) {
 			return "", fmt.Errorf("permission denied writing %s — %s", resolvedDropIn, elevationHint())
@@ -307,9 +342,14 @@ func (b dnsBackend) applyResolved(servers []string) (string, error) {
 		return "", err
 	}
 	if _, err := sh("systemctl", "restart", "systemd-resolved"); err != nil {
+		// Do not leave a drop-in the daemon refused to load: put the
+		// previous file back (or remove ours) and try to restart again so
+		// the running config matches the files on disk.
+		prev.restore()
+		_, _ = sh("systemctl", "restart", "systemd-resolved")
 		return "", fmt.Errorf("systemctl restart systemd-resolved failed: %v", err)
 	}
-	commitDNSState(dnsState{Original: strings.Join(preDNS, " "), Known: len(preDNS) > 0, ResolvMode: -1})
+	commitDNSState(dnsState{Original: strings.Join(preDNS, " "), Known: len(preDNS) > 0, ResolvMode: -1, Backend: "resolved"})
 	return "wrote " + resolvedDropIn + " and restarted systemd-resolved", nil
 }
 
@@ -317,10 +357,13 @@ func (b dnsBackend) applyResolved(servers []string) (string, error) {
 // configuration that was there before miro (resolved.conf and other
 // drop-ins) is untouched, so removing the file restores it.
 func (b dnsBackend) unsetResolved() (string, error) {
+	prev := backupFile(resolvedDropIn)
 	if err := os.Remove(resolvedDropIn); err != nil && !os.IsNotExist(err) {
 		return "", err
 	}
 	if _, err := sh("systemctl", "restart", "systemd-resolved"); err != nil {
+		prev.restore()
+		_, _ = sh("systemctl", "restart", "systemd-resolved")
 		return "", fmt.Errorf("systemctl restart systemd-resolved failed: %v", err)
 	}
 	clearDNSState()
@@ -424,16 +467,44 @@ func splitTerseCols(line string) []string {
 	return cols
 }
 
-// nmSetDNS sets (or clears) DNS for one connection. Servers are split by
-// family: IPv4 goes to ipv4.dns, IPv6 to ipv6.dns, and a family with no
-// server is reset to automatic (DHCP) DNS. ignore-auto-dns=yes keeps DHCP
-// servers from being added alongside miro's, which would otherwise mix in
-// the router's resolvers; a non-empty list means ignore dynamic DNS for
-// that family.
-func nmSetDNS(conn, v4, v6 string) (string, error) {
+// nmIgnoreFlags reads ipv4.ignore-auto-dns and ipv6.ignore-auto-dns for one
+// connection. The two columns come back as terse "yes"/"no" values.
+func nmIgnoreFlags(conn string) (v4, v6 bool, err error) {
+	out, err := sh("nmcli", "-g", "ipv4.ignore-auto-dns,ipv6.ignore-auto-dns", "connection", "show", conn)
+	if err != nil {
+		return false, false, err
+	}
+	return parseNMIgnore(out)
+}
+
+// parseNMIgnore parses the terse output of nmcli -g
+// ipv4.ignore-auto-dns,ipv6.ignore-auto-dns ("yes:no").
+func parseNMIgnore(out string) (v4, v6 bool, err error) {
+	parts := splitTerseCols(strings.TrimSpace(out))
+	if len(parts) < 2 {
+		return false, false, fmt.Errorf("unexpected nmcli output for ignore-auto-dns: %q", strings.TrimSpace(out))
+	}
+	return nmBool(parts[0]), nmBool(parts[1]), nil
+}
+
+// nmBool parses an nmcli boolean ("yes"/"true"/"1"). Anything else, including
+// an empty or "default" value, is false.
+func nmBool(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "yes", "true", "1":
+		return true
+	}
+	return false
+}
+
+// nmSetDNS profiles one connection with the given per-family DNS lists and
+// ignore-auto-dns flags, then brings it up. Servers are split by family:
+// IPv4 goes to ipv4.dns, IPv6 to ipv6.dns. Every family gets an explicit
+// ignore-auto-dns value (yes on apply, the recorded original on unset).
+func nmSetDNS(conn, v4, v6 string, ig4, ig6 bool) (string, error) {
 	if _, err := sh("nmcli", "connection", "modify", conn,
-		"ipv4.dns", v4, "ipv4.ignore-auto-dns", ignoreFor(v4),
-		"ipv6.dns", v6, "ipv6.ignore-auto-dns", ignoreFor(v6),
+		"ipv4.dns", v4, "ipv4.ignore-auto-dns", nmBoolString(ig4),
+		"ipv6.dns", v6, "ipv6.ignore-auto-dns", nmBoolString(ig6),
 	); err != nil {
 		return "", err
 	}
@@ -441,8 +512,10 @@ func nmSetDNS(conn, v4, v6 string) (string, error) {
 		return "", err
 	}
 	switch {
-	case v4 == "" && v6 == "":
+	case v4 == "" && v6 == "" && !ig4 && !ig6:
 		return "reset DNS to automatic on " + conn, nil
+	case v4 == "" && v6 == "":
+		return "cleared DNS on " + conn + " (ignoring automatic DNS)", nil
 	case v6 == "":
 		return "set DNS " + v4 + " on " + conn, nil
 	case v4 == "":
@@ -451,58 +524,89 @@ func nmSetDNS(conn, v4, v6 string) (string, error) {
 	return "set DNS " + v4 + ", " + v6 + " on " + conn, nil
 }
 
-func ignoreFor(list string) string {
-	if strings.TrimSpace(list) == "" {
-		return "no"
+func nmBoolString(b bool) string {
+	if b {
+		return "yes"
 	}
-	return "yes"
+	return "no"
 }
 
-// applyNM sets the servers on the active connection. The pre-miro DNS lists
-// are recorded in state (PerSvc["ipv4"/"ipv6"]) only after the change
-// succeeds.
+// nmSplitServers splits servers by family into the space-separated forms
+// nmcli expects for ipv4.dns and ipv6.dns. Built-in servers are IPv4-only, so
+// v6 is normally "".
+func nmSplitServers(servers []string) (v4, v6 string) {
+	var a4, a6 []string
+	for _, s := range servers {
+		if isIPv6(s) {
+			a6 = append(a6, s)
+		} else {
+			a4 = append(a4, s)
+		}
+	}
+	return strings.Join(a4, " "), strings.Join(a6, " ")
+}
+
+// nmUnsetPlan returns what unsetNM restores: the recorded per-family DNS
+// lists and ignore-auto-dns flags, defaulting to automatic DNS (empty lists,
+// flags no) when nothing was recorded.
+func nmUnsetPlan(st dnsState, ok bool) (v4, v6 string, ig4, ig6 bool) {
+	if !ok {
+		return "", "", false, false
+	}
+	if st.PerSvc != nil {
+		v4 = strings.Join(st.PerSvc["ipv4"], " ")
+		v6 = strings.Join(st.PerSvc["ipv6"], " ")
+	}
+	if st.NMIgnoreV4 != nil {
+		ig4 = *st.NMIgnoreV4
+	}
+	if st.NMIgnoreV6 != nil {
+		ig6 = *st.NMIgnoreV6
+	}
+	return v4, v6, ig4, ig6
+}
+
+// applyNM sets the servers on the active connection and sets both
+// ignore-auto-dns flags to yes: built-in servers are IPv4-only, so without
+// the IPv6 flag the router's RA/DHCPv6 resolvers would be mixed in (and
+// Shecan-style bypass would leak queries through them). The pre-miro DNS
+// lists (PerSvc["ipv4"/"ipv6"]) and ignore-auto-dns flags are recorded in
+// state only after the change succeeds.
 func (b dnsBackend) applyNM(servers []string) (string, error) {
 	conn := nmActiveConn()
 	if conn == "" {
 		return "", fmt.Errorf("no active NetworkManager connection")
 	}
 	preV4, preV6, cerr := nmCurrentDNS(conn)
-	var v4, v6 []string
-	for _, s := range servers {
-		if isIPv6(s) {
-			v6 = append(v6, s)
-		} else {
-			v4 = append(v4, s)
-		}
-	}
-	log, err := nmSetDNS(conn, strings.Join(v4, " "), strings.Join(v6, " "))
+	preIg4, preIg6, ferr := nmIgnoreFlags(conn)
+	v4, v6 := nmSplitServers(servers)
+	log, err := nmSetDNS(conn, v4, v6, true, true)
 	if err != nil {
 		return "", err
 	}
-	st := dnsState{Known: cerr == nil, ResolvMode: -1}
+	st := dnsState{Known: cerr == nil, ResolvMode: -1, Backend: "networkmanager"}
 	if cerr == nil {
 		st.PerSvc = map[string][]string{"ipv4": preV4, "ipv6": preV6}
 		all := append(append([]string{}, preV4...), preV6...)
 		st.Original = strings.Join(all, " ")
 	}
+	if ferr == nil {
+		st.NMIgnoreV4, st.NMIgnoreV6 = &preIg4, &preIg6
+	}
 	commitDNSState(st)
 	return log, nil
 }
 
-// unsetNM restores the recorded per-family DNS lists, or resets to
-// automatic DNS when nothing was recorded.
+// unsetNM restores the recorded per-family DNS lists and ignore-auto-dns
+// flags, or resets to automatic DNS when nothing was recorded.
 func (b dnsBackend) unsetNM() (string, error) {
 	conn := nmActiveConn()
 	if conn == "" {
 		return "", fmt.Errorf("no active NetworkManager connection")
 	}
 	st, ok := loadDNSStateFull()
-	var v4, v6 string
-	if ok && st.PerSvc != nil {
-		v4 = strings.Join(st.PerSvc["ipv4"], " ")
-		v6 = strings.Join(st.PerSvc["ipv6"], " ")
-	}
-	log, err := nmSetDNS(conn, v4, v6)
+	v4, v6, ig4, ig6 := nmUnsetPlan(st, ok)
+	log, err := nmSetDNS(conn, v4, v6, ig4, ig6)
 	if err != nil {
 		return "", err
 	}
@@ -514,16 +618,212 @@ func (b dnsBackend) unsetNM() (string, error) {
 
 // netplanGet runs `netplan get` for a dotted key and returns the trimmed
 // output ("" on error or when the key is null).
-func netplanGet(key string) string {
-	out, err := sh("netplan", "get", key)
+func netplanGet(key string) string { return netplanQuery(sh, key) }
+
+// netplanQuery is netplanGet with the runner injected (for tests).
+func netplanQuery(run func(string, ...string) (string, error), key string) string {
+	out, err := run("netplan", "get", key)
 	if err != nil {
 		return ""
 	}
 	out = strings.TrimSpace(out)
-	if out == "null" {
+	if out == "" || out == "null" || strings.HasPrefix(out, "Command failed") {
 		return ""
 	}
 	return out
+}
+
+// netplanDropInID extracts the interface ID (the key under the section) from
+// a miro drop-in we wrote, or "" if the file is missing or not ours. miro's
+// drop-in layout is fixed: network: /  version: 2 /  <section>: /    <id>: /
+//
+//	nameservers: ...
+func netplanDropInID(data, section string) string {
+	lines := strings.Split(data, "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "network:" {
+		return ""
+	}
+	inSection := false
+	for _, line := range lines[1:] {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		ls := strings.TrimSpace(line)
+		switch indent {
+		case 0:
+			return "" // only one top-level mapping is allowed in our file
+		case 2:
+			if strings.HasPrefix(ls, "version:") {
+				continue
+			}
+			inSection = ls == section+":"
+		case 4:
+			if inSection && strings.HasSuffix(ls, ":") {
+				return unquoteYAML(strings.TrimSuffix(ls, ":"))
+			}
+			inSection = false
+		default:
+			if indent > 4 {
+				inSection = false
+			}
+		}
+	}
+	return ""
+}
+
+// netplanSectionIDs parses `netplan get <section>` (a YAML mapping of IDs to
+// their settings, each key at indent 0) and returns the IDs in order.
+func netplanSectionIDs(out string) []string {
+	var ids []string
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" || line[0] == ' ' || line[0] == '\t' || line[0] == '#' {
+			continue
+		}
+		if !strings.HasSuffix(line, ":") {
+			continue
+		}
+		if id := unquoteYAML(strings.TrimSuffix(line, ":")); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// netplanSectionBlocks parses `netplan get <section>` into a map of ID ->
+// the block's lines (the lines indented under the ID's key).
+func netplanSectionBlocks(out string) map[string][]string {
+	blocks := map[string][]string{}
+	cur := ""
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		if line[0] != ' ' && line[0] != '\t' {
+			if !strings.HasSuffix(line, ":") {
+				cur = ""
+				continue
+			}
+			cur = unquoteYAML(strings.TrimSuffix(line, ":"))
+			blocks[cur] = nil
+			continue
+		}
+		if cur != "" {
+			blocks[cur] = append(blocks[cur], line)
+		}
+	}
+	return blocks
+}
+
+// netplanBlockValue returns a scalar field of a netplan interface block (the
+// lines under the interface ID in `netplan get <section>` output). Nested
+// fields use dotted keys ("set-name", "match.name", "match.macaddress");
+// keys inside "match:" are at indent 4 and top-level fields at indent 2.
+func netplanBlockValue(lines []string, key string) string {
+	inMatch := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if indent <= 2 {
+			inMatch = trimmed == "match:"
+			if !inMatch && strings.HasPrefix(trimmed, key+":") && !strings.Contains(key, ".") {
+				return unquoteYAML(strings.TrimSpace(strings.TrimPrefix(trimmed, key+":")))
+			}
+			continue
+		}
+		if inMatch && strings.HasPrefix(key, "match.") {
+			k := strings.TrimPrefix(key, "match.")
+			if strings.HasPrefix(trimmed, k+":") {
+				return unquoteYAML(strings.TrimSpace(strings.TrimPrefix(trimmed, k+":")))
+			}
+		}
+	}
+	return ""
+}
+
+// netplanIDMatches reports whether the netplan interface block for id targets
+// the given kernel interface: the id itself equals the kernel name, the block
+// has set-name: <kernel name>, or its match (name glob or macaddress) matches
+// the interface's sysfs name/address. macAddr may be "" when sysfs is not
+// readable.
+func netplanIDMatches(id string, block []string, kernelName, macAddr string) bool {
+	if id == kernelName {
+		return true
+	}
+	if sn := netplanBlockValue(block, "set-name"); sn != "" && sn == kernelName {
+		return true
+	}
+	if mn := netplanBlockValue(block, "match.name"); mn != "" {
+		for _, pat := range strings.Fields(mn) {
+			if ok, _ := filepath.Match(pat, kernelName); ok {
+				return true
+			}
+		}
+	}
+	if mac := netplanBlockValue(block, "match.macaddress"); mac != "" && macAddr != "" {
+		if strings.EqualFold(strings.TrimSpace(mac), strings.TrimSpace(macAddr)) {
+			return true
+		}
+	}
+	return false
+}
+
+func sysMAC(kernelName string) string {
+	b, err := readFile(filepath.Join("/sys/class/net", kernelName, "address"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(b)
+}
+
+// resolveNetplanID maps the kernel name of the default-route interface to the
+// netplan interface ID that actually configures it. Cloud-init and VPS images
+// often key the interface by a logical ID (e.g. "netplan-ens3") with
+// match:/set-name:, so writing the kernel name would create a second,
+// conflicting definition for the same NIC.
+//
+// Preference order: an ID equal to the kernel name; an ID whose block sets
+// set-name to the kernel name; an ID whose match.name glob or
+// match.macaddress matches the interface; the ID of an existing miro
+// drop-in; finally the kernel name.
+func resolveNetplanID(kernelName, section string) string {
+	return resolveNetplanIDWith(netplanGet, kernelName, section, sysMAC(kernelName), netplanDropIn)
+}
+
+// resolveNetplanIDWith is resolveNetplanID with its inputs injected (for
+// tests): get runs `netplan get <key>`, macAddr is the kernel interface's
+// sysfs MAC, dropIn is the path of miro's drop-in.
+func resolveNetplanIDWith(get func(string) string, kernelName, section, macAddr, dropIn string) string {
+	out := get(section)
+	if out == "" {
+		return kernelName
+	}
+	ids := netplanSectionIDs(out)
+	blocks := netplanSectionBlocks(out)
+	for _, id := range ids {
+		if id == kernelName {
+			return id
+		}
+	}
+	for _, id := range ids {
+		if sn := netplanBlockValue(blocks[id], "set-name"); sn == kernelName {
+			return id
+		}
+	}
+	for _, id := range ids {
+		if netplanIDMatches(id, blocks[id], kernelName, macAddr) {
+			return id
+		}
+	}
+	if data, err := readFile(dropIn); err == nil {
+		if id := netplanDropInID(data, section); id != "" && blocks[id] != nil {
+			return id
+		}
+	}
+	return kernelName
 }
 
 // netplanContent builds the drop-in YAML: the interface's nameserver list
@@ -532,23 +832,38 @@ func netplanGet(key string) string {
 // SSIDs already configured in the base files keep the merged config valid
 // (netplan merges mappings by key, so the base credentials win).
 func netplanContent(iface, section string, servers []string) string {
+	return netplanContentWith(netplanGet, iface, section, servers)
+}
+
+// netplanContentWith is netplanContent with the netplan query injected.
+func netplanContentWith(get func(string) string, iface, section string, servers []string) string {
 	var b strings.Builder
-	b.WriteString("network:\n  version: 2\n  " + section + ":\n    " + iface + ":\n")
-	b.WriteString("      nameservers:\n        addresses:")
-	for _, s := range servers {
-		// IPv6 addresses are quoted: YAML treats bare ones with ':' as
-		// mappings in some parsers.
+	b.WriteString("network:\n  version: 2\n  " + section + ":\n    " + yamlKey(iface) + ":\n")
+	// addresses is a YAML sequence: a bare scalar (addresses: 1.1.1.1) is
+	// rejected by netplan ("expected sequence"). Flow style keeps it on one
+	// line; IPv6 addresses are quoted because a bare colon confuses some
+	// YAML parsers.
+	b.WriteString("      nameservers:\n        addresses: [")
+	for i, s := range servers {
+		if i > 0 {
+			b.WriteString(", ")
+		}
 		if isIPv6(s) {
-			b.WriteString(" " + yamlQuote(s))
+			b.WriteString(yamlQuote(s))
 		} else {
-			b.WriteString(" " + s)
+			b.WriteString(s)
 		}
 	}
-	b.WriteString("\n")
+	b.WriteString("]\n")
 	b.WriteString("      dhcp4-overrides:\n        use-dns: false\n")
 	b.WriteString("      dhcp6-overrides:\n        use-dns: false\n")
 	if section == "wifis" {
-		keys := netplanSSIDKeys(netplanGet(section + "." + iface + ".access-points"))
+		keys := netplanSSIDKeys(get(section + "." + iface + ".access-points"))
+		if len(keys) == 0 {
+			// Dotted IDs (e.g. "wlan0.100") cannot be addressed by dotted
+			// key; take the access-points from the section block instead.
+			keys = netplanSSIDKeys(strings.Join(netplanAccessPointsBlock(netplanSectionBlocks(get(section))[iface]), "\n"))
+		}
 		if len(keys) > 0 {
 			b.WriteString("      access-points:\n")
 			for _, k := range keys {
@@ -559,13 +874,53 @@ func netplanContent(iface, section string, servers []string) string {
 	return b.String()
 }
 
+// netplanAccessPointsBlock returns the lines under "access-points:" in a
+// netplan section block (netplanSSIDKeys accepts this indented form). Returns
+// nil when the block has no access-points.
+func netplanAccessPointsBlock(block []string) []string {
+	var out []string
+	inAP := false
+	for _, ln := range block {
+		t := strings.TrimSpace(ln)
+		if t == "access-points:" {
+			inAP = true
+			continue
+		}
+		if !inAP {
+			continue
+		}
+		if len(ln)-len(strings.TrimLeft(ln, " ")) <= 2 {
+			break
+		}
+		out = append(out, ln)
+	}
+	return out
+}
+
+// yamlKey renders a mapping key, quoting it when it contains characters that
+// would confuse a plain YAML scalar (dots, spaces, colons, ...).
+func yamlKey(s string) string {
+	plain := s != ""
+	for _, r := range s {
+		if !(r == '-' || r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		return s
+	}
+	return yamlQuote(s)
+}
+
 // netplanCurrent returns the first nameserver the effective netplan config
 // gives the default-route interface: the top address from `netplan get` if
 // available, then miro's drop-in, then the original /etc/resolv.conf.
 func (b dnsBackend) netplanCurrent() (string, error) {
 	if iface, section := defaultIface(); iface != "" {
-		out, err := sh("netplan", "get", section+"."+iface+".nameservers.addresses")
-		if err == nil && !strings.Contains(out, "Unknown") && !strings.Contains(out, "Error") {
+		id := resolveNetplanID(iface, section)
+		out, err := sh("netplan", "get", section+"."+id+".nameservers.addresses")
+		if err == nil && out != "" && !strings.Contains(out, "Unknown") && !strings.Contains(out, "Error") && !strings.Contains(out, "Command failed") {
 			for _, s := range yamlListItems(out) {
 				if !isLocalStub(s) {
 					return s, nil
@@ -592,10 +947,12 @@ func (b dnsBackend) netplanCurrent() (string, error) {
 // edited, so unset only has to remove the drop-in.
 func (b dnsBackend) applyNetplan(servers []string) (string, error) {
 	if len(servers) == 0 {
+		prev := backupFile(netplanDropIn)
 		if err := os.Remove(netplanDropIn); err != nil && !os.IsNotExist(err) {
 			return "", err
 		}
 		if _, err := sh("netplan", "apply"); err != nil {
+			prev.restore()
 			return "", fmt.Errorf("netplan apply failed: %v", err)
 		}
 		clearDNSState()
@@ -605,22 +962,50 @@ func (b dnsBackend) applyNetplan(servers []string) (string, error) {
 	if iface == "" {
 		return "", fmt.Errorf("could not detect the default network interface")
 	}
-	pre := yamlListItems(netplanGet(section + "." + iface + ".nameservers.addresses"))
+	id := resolveNetplanID(iface, section)
+	pre := []string{}
+	if out, err := sh("netplan", "get", section+"."+id+".nameservers.addresses"); err == nil && out != "" && out != "null" {
+		for _, s := range yamlListItems(out) {
+			if !isLocalStub(s) {
+				pre = append(pre, s)
+			}
+		}
+	}
 	if len(pre) == 0 {
-		pre = resolvConfServersIn(miroResolvConf)
+		for _, s := range resolvConfServersIn(miroResolvConf) {
+			if !isLocalStub(s) {
+				pre = append(pre, s)
+			}
+		}
 	}
 	// netplan refuses world-readable configs; writeFileMode sets 0600.
-	if err := writeFileMode(netplanDropIn, []byte(netplanContent(iface, section, servers)), 0o600); err != nil {
+	prev := backupFile(netplanDropIn)
+	content := netplanContent(id, section, servers)
+	if err := writeFileMode(netplanDropIn, []byte(content), 0o600); err != nil {
 		if os.IsPermission(err) {
 			return "", fmt.Errorf("permission denied writing %s — %s", netplanDropIn, elevationHint())
 		}
 		return "", err
 	}
+	// Validate the merged config before applying it: netplan itself checks
+	// the YAML, and an invalid drop-in would otherwise stay on disk until it
+	// breaks the next boot. `netplan generate` writes backend files only;
+	// apply then activates them.
+	if out, err := sh("netplan", "generate"); err != nil {
+		prev.restore()
+		msg := strings.TrimSpace(out)
+		if msg != "" {
+			return "", fmt.Errorf("netplan generate failed: %v: %s", err, msg)
+		}
+		return "", fmt.Errorf("netplan generate failed: %v", err)
+	}
 	if _, err := sh("netplan", "apply"); err != nil {
+		prev.restore()
+		_, _ = sh("netplan", "apply")
 		return "", fmt.Errorf("netplan apply failed: %v", err)
 	}
-	commitDNSState(dnsState{Original: strings.Join(pre, " "), Known: len(pre) > 0, ResolvMode: -1})
-	return "wrote " + netplanDropIn + " and ran netplan apply", nil
+	commitDNSState(dnsState{Original: strings.Join(pre, " "), Known: len(pre) > 0, ResolvMode: -1, Backend: "netplan"})
+	return "wrote " + netplanDropIn + " for netplan interface " + id + " and ran netplan apply", nil
 }
 
 // ---- plain /etc/resolv.conf ----
@@ -647,7 +1032,7 @@ func (b dnsBackend) applyResolvConf(servers []string) (string, error) {
 	if err := writeResolvConf(servers); err != nil {
 		return "", err
 	}
-	st := dnsState{Known: len(resolvConfServersIn(miroResolvConf)) > 0, ResolvMode: -1}
+	st := dnsState{Known: len(resolvConfServersIn(miroResolvConf)) > 0, ResolvMode: -1, Backend: "resolvconf"}
 	if rerr == nil {
 		st.ResolvConf = data
 		st.ResolvMode = mode
@@ -664,29 +1049,30 @@ func (b dnsBackend) applyResolvConf(servers []string) (string, error) {
 	return "wrote " + miroResolvConf, nil
 }
 
-func (b dnsBackend) unsetResolvConf() (string, error) {
+func (b dnsBackend) unsetResolvConf() (string, error) { return unsetResolvConfAt(miroResolvConf) }
+
+// unsetResolvConfAt restores the recorded original resolv.conf at path, or
+// leaves path untouched (just forgetting the state) when no original was
+// recorded: the file may be WSL's, a distro stub, or owned by another
+// manager, and writing an empty one would leave the system without DNS.
+func unsetResolvConfAt(path string) (string, error) {
 	st, ok := loadDNSStateFull()
 	if !ok || st.ResolvConf == "" {
-		// No recorded original: keep it valid and leave no server
-		// configured rather than deleting the file.
-		if err := writeResolvConf(nil); err != nil {
-			return "", err
-		}
 		clearDNSState()
-		return "cleared " + miroResolvConf + " (no original recorded)", nil
+		return "left " + path + " untouched (no original recorded)", nil
 	}
 	perm := os.FileMode(st.ResolvMode).Perm()
 	if perm == 0 {
 		perm = 0o644
 	}
-	if err := writeFileMode(miroResolvConf, []byte(st.ResolvConf), perm); err != nil {
+	if err := writeFileMode(path, []byte(st.ResolvConf), perm); err != nil {
 		if os.IsPermission(err) {
-			return "", fmt.Errorf("permission denied writing %s — %s", miroResolvConf, elevationHint())
+			return "", fmt.Errorf("permission denied writing %s — %s", path, elevationHint())
 		}
 		return "", err
 	}
 	clearDNSState()
-	return "restored " + miroResolvConf, nil
+	return "restored " + path, nil
 }
 
 // ---- dispatch ----
@@ -721,20 +1107,7 @@ func (b dnsBackend) current() (string, error) {
 }
 
 // dnsBackendName is used in the tool description.
-func dnsBackendName() string {
-	switch detectDNSBackend().kind {
-	case "wsl":
-		return "WSL"
-	case "resolved":
-		return "systemd-resolved"
-	case "networkmanager":
-		return "NetworkManager"
-	case "netplan":
-		return "netplan"
-	default:
-		return "resolv.conf"
-	}
-}
+func dnsBackendName() string { return dnsKindLabel(detectDNSBackend().kind) }
 
 func dnsFiles() []string {
 	return detectDNSBackend().files()
@@ -765,8 +1138,37 @@ func dnsApply(url string) (string, error) {
 	}
 }
 
+// dnsStateBackend returns the backend kind recorded when miro applied the
+// current change ("" for state written by older builds before the field
+// existed).
+func dnsStateBackend() (string, bool) {
+	st, ok := loadDNSStateFull()
+	if !ok {
+		return "", false
+	}
+	return st.Backend, true
+}
+
+// checkDNSStateBackend rejects an unset when the detected backend differs
+// from the one recorded in state. The backend can change between apply and
+// unset (resolved stopped, resolv.conf switched owner, netplan added); the
+// recorded original belongs to the old backend, so applying it through the
+// new one would write the wrong thing (an empty resolv.conf, a stale server
+// list, ...).
+func checkDNSStateBackend(current, recorded string) error {
+	if recorded == "" || recorded == current {
+		return nil
+	}
+	return fmt.Errorf("DNS is currently managed by %s, but miro changed %s — re-run unset once %s is active again", dnsKindLabel(current), dnsKindLabel(recorded), dnsKindLabel(recorded))
+}
+
 func dnsUnset() (string, error) {
 	b := detectDNSBackend()
+	if recorded, hasState := dnsStateBackend(); hasState {
+		if err := checkDNSStateBackend(b.kind, recorded); err != nil {
+			return "", err
+		}
+	}
 	switch b.kind {
 	case "wsl":
 		return b.unsetWSL()
@@ -778,6 +1180,53 @@ func dnsUnset() (string, error) {
 		return b.applyNetplan(nil)
 	default:
 		return b.unsetResolvConf()
+	}
+}
+
+// dnsStateOnlyBackend reports whether a recorded backend keeps its
+// configuration outside the snapshot files (NetworkManager, macOS
+// networksetup, Windows), so rollback must restore DNS from dns-state.json.
+func dnsStateOnlyBackend(backend string) bool {
+	switch backend {
+	case "networkmanager", "networksetup", "windows":
+		return true
+	}
+	return false
+}
+
+// dnsRollbackState is the Tool.RollbackState hook for dns. For state-only
+// backends it restores the pre-miro DNS from dns-state.json and clears the
+// state (the same path unset takes, including the backend-mismatch check).
+// For file-backed backends it uses the regular snapshot rollback.
+func dnsRollbackState() (string, error) {
+	recorded, hasState := dnsStateBackend()
+	if dnsRollbackIsStateOnly(recorded, hasState) {
+		// Same path as unset: it checks the backend still matches the
+		// recorded one, restores the pre-miro DNS and clears the state.
+		return dnsUnset()
+	}
+	return rollbackSnapshot(dnsTool())
+}
+
+// dnsRollbackIsStateOnly reports whether rollback should restore DNS from
+// dns-state.json (state-only backend recorded) rather than from snapshots.
+func dnsRollbackIsStateOnly(recorded string, hasState bool) bool {
+	return hasState && dnsStateOnlyBackend(recorded)
+}
+
+// dnsKindLabel is the human name of a backend kind.
+func dnsKindLabel(kind string) string {
+	switch kind {
+	case "wsl":
+		return "WSL"
+	case "resolved":
+		return "systemd-resolved"
+	case "networkmanager":
+		return "NetworkManager"
+	case "netplan":
+		return "netplan"
+	default:
+		return "resolv.conf"
 	}
 }
 
