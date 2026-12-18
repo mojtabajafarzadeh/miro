@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -152,5 +153,42 @@ func TestSnapshotPreservesMode(t *testing.T) {
 		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("recreated file mode = %v, %v (want 0600)", info.Mode().Perm(), err)
 		}
+	}
+}
+
+func TestRollbackCallsReload(t *testing.T) {
+	t.Setenv("MIRO_CONFIG_DIR", t.TempDir())
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "cfg.toml")
+	if err := writeFile(cfg, "orig\n"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := 0
+	tool := Tool{Name: "fake", Files: []string{cfg}, Reload: func() error {
+		reloaded++
+		return nil
+	}}
+	if _, err := Snapshot(tool); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(cfg, "changed\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(tool); err != nil {
+		t.Fatal(err)
+	}
+	if reloaded != 1 {
+		t.Fatalf("Reload called %d times, want 1", reloaded)
+	}
+	if got, _ := readFile(cfg); got != "orig\n" {
+		t.Fatalf("cfg = %q", got)
+	}
+	// a failing reload is reported, not swallowed
+	tool2 := Tool{Name: "fake2", Files: []string{cfg}, Reload: func() error { return errors.New("boom") }}
+	if _, err := Snapshot(tool2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(tool2); err == nil || !strings.Contains(err.Error(), "reload failed") {
+		t.Fatalf("expected reload error, got %v", err)
 	}
 }

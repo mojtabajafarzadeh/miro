@@ -24,8 +24,17 @@ func TestProxySaveLoadDelete(t *testing.T) {
 		t.Fatalf("bad proxies: %+v", got)
 	}
 
-	// proxies appear in every tool's mirror list, marked Custom+Proxy
+	// proxies appear in every tool's mirror list (except tools that opt out,
+	// like dns), marked Custom+Proxy
 	for _, tl := range Tools() {
+		if tl.NoProxy {
+			for _, mr := range tl.Mirrors {
+				if mr.Proxy {
+					t.Fatalf("tool %s opts out of proxies but lists one", tl.Name)
+				}
+			}
+			continue
+		}
 		found := false
 		for _, mr := range tl.Mirrors {
 			if mr.Proxy && mr.Name == "Local" {
@@ -130,7 +139,7 @@ func TestToolsProxyMechanisms(t *testing.T) {
 			withProxy = append(withProxy, "apt")
 		}
 	}
-	envOnly := []string{"bun", "composer", "go"}
+	envOnly := []string{"bun", "composer", "go", "dns"}
 	for _, tl := range Tools() {
 		has := false
 		for _, n := range withProxy {
@@ -142,8 +151,15 @@ func TestToolsProxyMechanisms(t *testing.T) {
 			t.Fatalf("tool %s should have ApplyProxy", tl.Name)
 		}
 		for _, n := range envOnly {
-			if tl.Name == n && tl.ApplyProxy != nil {
+			if tl.Name == n && tl.ApplyProxy != nil && !tl.NoProxy {
 				t.Fatalf("tool %s is env-only, ApplyProxy must be nil", tl.Name)
+			}
+		}
+		if tl.NoProxy {
+			for _, mr := range tl.Mirrors {
+				if mr.Proxy {
+					t.Fatalf("tool %s opts out of proxies but lists one", tl.Name)
+				}
 			}
 		}
 		// every file a proxy write touches must be snapshotted

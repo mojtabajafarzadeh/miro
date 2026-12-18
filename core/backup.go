@@ -205,5 +205,11 @@ func Rollback(t Tool) (string, error) {
 		restored = append(restored, orig)
 	}
 	sort.Strings(restored)
-	return fmt.Sprintf("rolled back %s to %s (%s)", t.Name, m.Created, strings.Join(restored, ", ")), nil
+	msg := fmt.Sprintf("rolled back %s to %s (%s)", t.Name, m.Created, strings.Join(restored, ", "))
+	if t.Reload != nil {
+		if err := t.Reload(); err != nil {
+			return "", fmt.Errorf("%s, but reload failed: %w", msg, err)
+		}
+	}
+	return msg, nil
 }

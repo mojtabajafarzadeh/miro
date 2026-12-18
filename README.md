@@ -2,7 +2,7 @@
 
 A terminal UI to set package-manager mirrors on Linux, macOS and Windows.
 
-Supported tools: `pypi · npm · npx · bun · cargo (rust) · docker · composer (php) · go · apt (Linux) · uv · conda · mamba · micromamba`
+Supported tools: `pypi · npm · npx · bun · cargo (rust) · docker · composer (php) · go · apt (Linux) · uv · conda · mamba · micromamba · dns`
 
 The main list shows every tool's **currently configured mirror**. Each tool
 screen adds a list of common mirrors with **ping latency** (measured
@@ -122,6 +122,49 @@ each rollback, so a rollback is itself undoable.
   (included in miro's snapshots), and `u` puts it back (or removes the file
   when miro created it from scratch). Files miro did not write are left alone.
 - `npx` shares npm's registry, so setting npm covers both.
+- `dns` sets the system resolver and uses whatever manages DNS on the
+  machine, detected in this order:
+
+  - **WSL**: disables WSL's own generation in `/etc/wsl.conf`
+    (`[network] generateResolvConf = false`) and writes `/etc/resolv.conf`.
+    `u` restores the recorded `generateResolvConf` value and nameservers.
+  - **systemd-resolved**, only when `/etc/resolv.conf` is resolved's own file
+    (stub/uplink/static, checked by inode like resolved itself does) or points
+    at the stub `127.0.0.53`. In `foreign` mode resolved does not serve
+    programs reading `/etc/resolv.conf`, so miro falls through to the next
+    backend. Writes `/etc/systemd/resolved.conf.d/99miro.conf`
+    (`DNS=`, `DNS=<server>`, `Domains=`, `Domains=~.`, `DNSOverTLS=no`) and runs
+    `systemctl restart systemd-resolved` (resolved has no reload). `u` removes
+    the drop-in and restarts; your own `resolved.conf` and drop-ins are never
+    edited. A drop-in sorting after `99miro.conf` can override it.
+  - **NetworkManager**: `nmcli connection modify` on the connection of the
+    default-route interface, IPv4 addresses in `ipv4.dns` and IPv6 in
+    `ipv6.dns`, `ignore-auto-dns=yes` so DHCP servers are not mixed in, then
+    `nmcli connection up`. `u` restores the recorded per-family lists (or
+    resets to automatic DNS).
+  - **netplan**: writes `/etc/netplan/0-miro-dns.yaml` (0600) for the
+    default-route interface with `nameservers.addresses` and
+    `dhcp4/6-overrides.use-dns: false`, then runs `netplan apply`. Wi-Fi
+    interfaces get `access-points` stubs for the SSIDs already configured
+    (netplan requires an access-points block in the drop-in; the base file's
+    credentials win when merged). netplan merges nameserver lists, so static
+    servers from your base files may remain after miro's; `u` removes the
+    drop-in and applies.
+  - **plain `/etc/resolv.conf`**: written directly (no `resolvconf` call); `u`
+    restores the exact previous file contents and mode.
+
+  On macOS it uses `networksetup` on every enabled network service (`u`
+  restores each service's own servers); on Windows it uses PowerShell's
+  `Set-DnsClientServerAddress` on the default-route interface (`u` restores
+  the recorded static servers, or resets to DHCP). It needs elevated rights on
+  all platforms. The latency shown next to each DNS entry is the response
+  time of a real DNS query sent to that server (not an HTTP request). The
+  pre-miro state is recorded in `dns-state.json` in miro's config dir, and
+  only after an apply succeeds. HTTP proxies are not listed for `dns` because
+  they do not apply to DNS traffic. Rollback restores files and then asks the
+  backend to reload (restart resolved, `netplan apply`, `nmcli connection
+  up`); on Windows DNS lives in per-interface settings rather than snapshot
+  files, so rollback cannot restore it.
 - If `HTTP_PROXY`/`HTTPS_PROXY` is set, a notice in the list shows that ping
   traffic routes via that proxy (per-mirror `NO_PROXY` exclusions honored).
 - Config files written (Linux paths; Windows equivalents in parentheses):

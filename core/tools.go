@@ -25,6 +25,9 @@ func Tools() []Tool {
 		p.Custom = true
 		p.Proxy = true
 		for i := range tools {
+			if tools[i].NoProxy {
+				continue // e.g. dns: an HTTP proxy cannot be applied there
+			}
 			tools[i].Mirrors = append(tools[i].Mirrors, p)
 		}
 	}

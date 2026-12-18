@@ -310,7 +310,11 @@ func (m Model) handleKey(msg tea.KeyMsg) Model {
 		case "c":
 			m.mode = modeInput
 			m.inputKind = 1
-			m.label = "Custom mirror URL for " + m.tools[m.toolIdx].Name
+			if m.tools[m.toolIdx].NoProxy {
+				m.label = "Custom DNS server (IP) for " + m.tools[m.toolIdx].Name
+			} else {
+				m.label = "Custom mirror URL for " + m.tools[m.toolIdx].Name
+			}
 			m.input = ""
 		case "p":
 			if m.busy == "" {
@@ -332,7 +336,11 @@ func (m Model) handleKey(msg tea.KeyMsg) Model {
 				m.opSeq++
 				m.pending = unsetProxyCmd(m.tools[m.toolIdx], m.opSeq)
 			} else if m.busy == "" {
-				m.status = styleWarn.Render(m.tools[m.toolIdx].Name + " has no config-file proxy setting (env-only)")
+				if m.tools[m.toolIdx].NoProxy {
+					m.status = styleWarn.Render(m.tools[m.toolIdx].Name + " does not use proxies (HTTP proxies do not apply to DNS)")
+				} else {
+					m.status = styleWarn.Render(m.tools[m.toolIdx].Name + " has no config-file proxy setting (env-only)")
+				}
 			}
 		case "d":
 			if mnr := m.currentMirror(); mnr != nil && mnr.Custom {
@@ -448,6 +456,8 @@ func (m *Model) submitInput() {
 		m.inputStage = 1
 		if m.addKind == 1 {
 			m.label = "Proxy address for " + name
+		} else if m.tools[m.toolIdx].NoProxy {
+			m.label = "DNS server IP for " + name
 		} else {
 			m.label = "Mirror URL for " + name
 		}
@@ -517,6 +527,7 @@ func (m *Model) startPing() {
 			break
 		}
 	}
+	hook := m.tools[m.toolIdx].Ping
 	var cmds []tea.Cmd
 	for i := range m.pings {
 		m.pings[i].done = false
@@ -525,9 +536,13 @@ func (m *Model) startPing() {
 		cmds = append(cmds, func() tea.Msg {
 			var d time.Duration
 			var err error
-			if mr.Proxy {
+			switch {
+			case mr.Proxy:
 				d, err = core.PingViaProxy(mr.URL, target)
-			} else {
+			case hook != nil:
+				// e.g. dns: a real DNS query, not an HTTP request
+				d, err = hook(mr)
+			default:
 				d, err = core.Ping(mr.URL)
 			}
 			return pingMsg{seq, idx, d, err}
@@ -543,13 +558,28 @@ func (m *Model) startPing() {
 // prompt: name, then URL/address. On completion the entry is persisted and
 // appears in the tool's list.
 func (m *Model) startAddMirror() {
-	m.mode = modeAddKind
 	m.addKindSel = 0
 	m.addKind = 0
 	m.inputKind = 0
 	m.inputStage = 0
 	m.addName = ""
 	m.input = ""
+	if m.toolIdx >= 0 && m.toolIdx < len(m.tools) && m.tools[m.toolIdx].NoProxy {
+		// dns has no proxy entries: skip the mirror/proxy picker
+		m.mode = modeInput
+		m.label = "New " + m.kindWord() + " name"
+		return
+	}
+	m.mode = modeAddKind
+}
+
+// kindWord names the thing being added for the current tool: "DNS server"
+// for tools that opt out of proxies, "mirror" otherwise.
+func (m *Model) kindWord() string {
+	if m.toolIdx >= 0 && m.toolIdx < len(m.tools) && m.tools[m.toolIdx].NoProxy {
+		return "DNS server"
+	}
+	return "mirror"
 }
 
 // confirmAddKind leaves the type picker and starts the name prompt for the
@@ -580,9 +610,11 @@ func (m *Model) refreshCurrent() {
 		m.currents[m.toolIdx] = cur
 	}
 	m.currentProxy = "no proxy"
-	if cp := m.tools[m.toolIdx].CurrentProxy; cp != nil {
-		if v, err := cp(); err == nil && v != "" {
-			m.currentProxy = v
+	if m.toolIdx >= 0 && m.toolIdx < len(m.tools) && !m.tools[m.toolIdx].NoProxy {
+		if cp := m.tools[m.toolIdx].CurrentProxy; cp != nil {
+			if v, err := cp(); err == nil && v != "" {
+				m.currentProxy = v
+			}
 		}
 	}
 }
@@ -707,11 +739,15 @@ func (m Model) viewDetail() string {
 	}
 	b.WriteString("Current: " + styleAccent.Render(m.current))
 	b.WriteString("\n")
-	proxyLabel := m.currentProxy
-	if t.ApplyProxy == nil {
-		proxyLabel += " (env-only tool)"
+	if t.NoProxy {
+		b.WriteString("Proxy:   " + styleDim.Render("not used"))
+	} else {
+		proxyLabel := m.currentProxy
+		if t.ApplyProxy == nil {
+			proxyLabel += " (env-only tool)"
+		}
+		b.WriteString("Proxy:   " + styleAccent.Render(proxyLabel))
 	}
-	b.WriteString("Proxy:   " + styleAccent.Render(proxyLabel))
 	b.WriteString("\n\n")
 
 	list := m.mirrorList()
@@ -756,7 +792,11 @@ func (m Model) viewDetail() string {
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
-	b.WriteString(styleHelp.Render("Enter apply · c custom URL · a add mirror/proxy · u unset mirror · P unset proxy · d delete · b rollback · p re-ping · esc back"))
+	if t.NoProxy {
+		b.WriteString(styleHelp.Render("Enter apply · c custom IP · a add DNS server · u unset DNS · d delete · b rollback · p re-ping · esc back"))
+	} else {
+		b.WriteString(styleHelp.Render("Enter apply · c custom URL · a add mirror/proxy · u unset mirror · P unset proxy · d delete · b rollback · p re-ping · esc back"))
+	}
 	return b.String()
 }
 
@@ -797,6 +837,10 @@ func (m Model) viewInput() string {
 		fieldLabel = "Name:"
 	} else if m.inputKind == 0 && m.addKind == 1 && m.inputStage == 1 {
 		fieldLabel = "Address:"
+	} else if m.inputKind == 1 && m.toolIdx >= 0 && m.toolIdx < len(m.tools) && m.tools[m.toolIdx].NoProxy {
+		fieldLabel = "IP:"
+	} else if m.inputKind == 0 && m.inputStage == 1 && m.toolIdx >= 0 && m.toolIdx < len(m.tools) && m.tools[m.toolIdx].NoProxy {
+		fieldLabel = "IP:"
 	}
 	b.WriteString(fieldLabel + " " + styleAccent.Render(m.input+"▎"))
 	b.WriteString("\n\n")

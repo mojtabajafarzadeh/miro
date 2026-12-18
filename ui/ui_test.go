@@ -165,3 +165,85 @@ func TestViewsRender(t *testing.T) {
 	}
 }
 
+func openTool(t *testing.T, name string) Model {
+	t.Helper()
+	m := New(core.Tools())
+	for i, tl := range m.tools {
+		if tl.Name == name {
+			m.cursor = i
+			break
+		}
+	}
+	if m.tools[m.cursor].Name != name {
+		t.Fatalf("tool %q not found", name)
+	}
+	f, _ := m.Update(teaKeyEnter())
+	return f.(Model)
+}
+
+func TestDNSDetailHidesProxy(t *testing.T) {
+	m := openTool(t, "dns")
+	if m.mode != modeDetail {
+		t.Fatalf("expected detail mode, got %d", m.mode)
+	}
+	v := m.View()
+	if !strings.Contains(v, "not used") {
+		t.Fatalf("dns detail should show proxy as not used:\n%s", v)
+	}
+	if strings.Contains(v, "env-only") || strings.Contains(v, "P unset proxy") {
+		t.Fatalf("dns detail should not offer proxy controls:\n%s", v)
+	}
+	if !strings.Contains(v, "a add DNS server") {
+		t.Fatalf("dns help should mention adding a DNS server:\n%s", v)
+	}
+	// P gives an explicit message instead of env-only wording
+	m.busy = "" // pings idle
+	m = m.handleKey(teaKeyRune('P'))
+	if !strings.Contains(m.status, "does not use proxies") {
+		t.Fatalf("P on dns status = %q", m.status)
+	}
+}
+
+func TestDNSAddSkipsProxyPicker(t *testing.T) {
+	m := openTool(t, "dns")
+	m = m.handleKey(teaKeyRune('a'))
+	if m.mode != modeInput {
+		t.Fatalf("a on dns should go straight to input, got mode %d", m.mode)
+	}
+	if m.label != "New DNS server name" {
+		t.Fatalf("label = %q", m.label)
+	}
+	m.input = "My DNS"
+	m.submitInput()
+	if m.inputStage != 1 || m.label != "DNS server IP for My DNS" {
+		t.Fatalf("stage 1: stage=%d label=%q", m.inputStage, m.label)
+	}
+	if v := m.View(); !strings.Contains(v, "IP:") {
+		t.Fatalf("dns address field should be labelled IP:\n%s", v)
+	}
+	m.input = "1.1.1.1"
+	m.submitInput()
+	if !strings.Contains(m.status, "added mirror: My DNS") {
+		t.Fatalf("status = %q", m.status)
+	}
+	var found bool
+	for _, mr := range m.mirrorList() {
+		if mr.Name == "My DNS" && mr.URL == "1.1.1.1" && !mr.Proxy {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("custom DNS server not in list: %+v", m.mirrorList())
+	}
+}
+
+func TestDNSCustomLabel(t *testing.T) {
+	m := openTool(t, "dns")
+	m = m.handleKey(teaKeyRune('c'))
+	if m.mode != modeInput || !strings.Contains(m.label, "Custom DNS server") {
+		t.Fatalf("c on dns: mode=%d label=%q", m.mode, m.label)
+	}
+	if v := m.View(); !strings.Contains(v, "IP:") {
+		t.Fatalf("custom dns field should be labelled IP:\n%s", v)
+	}
+}

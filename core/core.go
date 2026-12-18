@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Mirror is a single mirror option.
@@ -31,6 +32,15 @@ type Tool struct {
 	UnsetProxy   func() (string, error)
 	Files        []string // config files snapshotted before any change (for rollback)
 	NeedsRoot    bool     // writes system files and requires root privileges
+	NoProxy      bool     // HTTP proxies are meaningless here (dns): don't list them
+	// Reload is called after Rollback restores the files, so daemons that
+	// cache their config (systemd-resolved, netplan, NetworkManager, ...)
+	// pick up the restored file. nil when files take effect by themselves.
+	Reload func() error
+	// Ping measures the latency of one entry. nil means the default HTTP
+	// ping of the entry's URL; tools like dns override it with a real DNS
+	// query so the number reflects query response time.
+	Ping func(m Mirror) (time.Duration, error)
 }
 
 // IsRoot is defined per-platform in platform_unix.go / platform_windows.go.

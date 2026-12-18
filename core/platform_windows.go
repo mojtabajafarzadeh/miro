@@ -146,5 +146,6 @@ func baseTools() []Tool {
 		condaTool(),
 		mambaTool(),
 		micromambaTool(),
+		dnsTool(),
 	}
 }

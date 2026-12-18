@@ -1,8 +1,10 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -82,10 +84,16 @@ func (t Tool) bestMirror() (Mirror, error) {
 	}
 	ch := make(chan r, len(candidates))
 	for i, mr := range candidates {
-		go func(i int, u string) {
-			d, err := Ping(u)
+		go func(i int, mr Mirror) {
+			var d time.Duration
+			var err error
+			if t.Ping != nil {
+				d, err = t.Ping(mr)
+			} else {
+				d, err = Ping(mr.URL)
+			}
 			ch <- r{i, d, err}
-		}(i, mr.URL)
+		}(i, mr)
 	}
 	best := -1
 	var bestD time.Duration
@@ -176,6 +184,40 @@ func PingViaProxy(proxyURL, targetURL string) (time.Duration, error) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 	resp.Body.Close()
 	return time.Since(start), nil
+}
+
+// dnsProbeName is the name resolved when measuring DNS server latency.
+const dnsProbeName = "example.com"
+
+// PingDNS measures the response time of a real DNS query (A/AAAA lookup of
+// dnsProbeName) sent directly to server (an IP, optionally with :port) and
+// returns the elapsed time. It bypasses the system resolver entirely.
+func PingDNS(server string) (time.Duration, error) {
+	addr := server
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		// bare IP: strip IPv6 brackets before JoinHostPort so "[::1]" does
+		// not become "[[::1]]:53"
+		addr = net.JoinHostPort(strings.Trim(server, "[]"), "53")
+	}
+	res := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			d := net.Dialer{Timeout: 5 * time.Second}
+			return d.DialContext(ctx, network, addr)
+		},
+	}
+	// 4s leaves headroom under the 5s "dead server" bound the tests check:
+	// the resolver keeps retrying until the context deadline, so the call
+	// returns just before it, not at it.
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := res.LookupHost(ctx, dnsProbeName)
+	elapsed := time.Since(start)
+	if err != nil {
+		return 0, err
+	}
+	return elapsed, nil
 }
 
 // Ping measures the round-trip latency to a mirror by making an HTTP HEAD
