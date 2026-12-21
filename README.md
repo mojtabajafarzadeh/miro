@@ -9,6 +9,14 @@ screen adds a list of common mirrors with **ping latency** (measured
 automatically when the tool opens), plus a custom URL option. Enter applies the
 change instantly.
 
+Pings check a working endpoint for each protocol instead of the mirror root:
+Go `/golang.org/x/text/@v/list` (before `,direct`/`|direct`), Docker `/v2/`
+(200 or 401 is healthy), Cargo `/config.json` (200 only counts when it is
+valid JSON with a `dl` field), PyPI/uv `/pip/`, npm/npx/bun `/is-number`,
+Composer `/packages.json`, apt `/dists/<codename>/Release`, and conda-family
+`/noarch/repodata.json` under the mirror URL. A proxied ping requests the
+same probe path through the proxy.
+
 ## Install
 
 Linux/macOS:
@@ -26,7 +34,9 @@ irm https://raw.githubusercontent.com/mojtabajafarzadeh/miro/main/install.ps1 | 
 This downloads the latest release binary for your OS/architecture and installs
 it (Linux/macOS: `~/.local/bin/miro`; Windows: `%LOCALAPPDATA%\Programs\miro\miro.exe`).
 Both installers verify the binary against the release's `sha256sums.txt`
-before installing it and abort on a mismatch.
+before installing it and abort on a mismatch or a missing checksum. Releases
+`v0.1.0` through `v0.1.7` predate `sha256sums.txt`; installing one of those
+prints a warning and continues, while later releases fail if it is missing.
 Overrides: `MIRO_INSTALL_DIR`, `MIRO_VERSION`. No sudo/admin needed.
 
 Alternative — build from source:
@@ -106,7 +116,11 @@ on Linux, `%APPDATA%\miro\` on Windows), including each file's permission bits
 (so a `0600` `.npmrc` stays `0600`). `b` in the TUI or
 `miro rollback <tool>` restores the newest snapshot byte-for-byte, deleting
 files that did not exist at snapshot time. A safety snapshot is taken before
-each rollback, so a rollback is itself undoable.
+each rollback, so a rollback is itself undoable. For `dns`, rollback also
+restores netplan (`*.yaml`) and systemd-resolved (`*.conf`) drop-ins that
+were deleted after the snapshot, but only clean absolute paths directly
+inside `/etc/netplan` and `/etc/systemd/resolved.conf.d`; symlinks are not
+followed, and any skipped snapshot path is listed in the rollback message.
 
 ## Notes
 
@@ -124,6 +138,12 @@ each rollback, so a rollback is itself undoable.
   miro found: the first apply archives a copy under `/etc/apt/miro-orig/`
   (included in miro's snapshots), and `u` puts it back (or removes the file
   when miro created it from scratch). Files miro did not write are left alone.
+  On old releases, apply also disables only the Ubuntu/Debian entries in
+  `/etc/apt/sources.list` (not third-party repositories such as Docker or
+  PostgreSQL) and unset restores the file byte-for-byte. For the Liara and
+  Shatel overrides on a ports base (arm64 and other non-x86 machines), miro
+  probes the Release file on both candidate security paths and uses the one
+  whose `Architectures` lists the current architecture.
 - The deb822 stanzas miro writes keep `Signed-By`: the value from the original
   sources file, or the distro archive keyring
   (`/usr/share/keyrings/ubuntu-archive-keyring.gpg` /
@@ -188,9 +208,11 @@ each rollback, so a rollback is itself undoable.
   empty static list (`netsh interface ipv6 set dnsservers source=static
   address=none`), so router-advertised IPv6 resolvers are not mixed in; `u`
   puts each family back to its recorded static servers or to DHCP
-  (`source=dhcp`). This Windows path is written against the documented
-  cmdlets and registry layout and has not been verified on a live Windows
-  machine yet. DNS needs elevated rights on all platforms. The latency shown
+  (`source=dhcp`). Each generated netsh command is followed by a
+  `$LASTEXITCODE` check with `exit $LASTEXITCODE` so a partial failure is
+  not reported as success. This Windows path is written against the
+  documented cmdlets and registry layout and has not been verified on a live
+  Windows machine yet. DNS needs elevated rights on all platforms. The latency shown
   next to each DNS entry is the response time of a real DNS query sent to
   that server (not an HTTP request). The pre-miro state is recorded in
   `dns-state.json` in miro's config dir, and only after an apply succeeds.
@@ -228,3 +250,8 @@ each rollback, so a rollback is itself undoable.
 - `uv.toml` is written with top-level keys (`index-url`, `http-proxy`,
   `https-proxy`); a legacy `[global]` table left by older builds is repaired
   automatically on the next read/write.
+- `bun` writes the plain string form `registry = "..."` inside `[install]`.
+  If `~/.bunfig.toml` uses `[install.registry]`, a dotted `install.registry`
+  key, or an inline table, `Current` still reads its `url`, while Apply and
+  Unset refuse and leave the file untouched so tokens and table values are
+  not lost.

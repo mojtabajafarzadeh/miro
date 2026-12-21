@@ -194,6 +194,196 @@ func TestRollbackCallsReload(t *testing.T) {
 	}
 }
 
+func TestDNSRollbackAllowed(t *testing.T) {
+	for _, p := range []string{
+		"/etc/netplan/00-miro-dns.yaml",
+		"/etc/netplan/a.yaml",
+		"/etc/systemd/resolved.conf.d/99miro.conf",
+	} {
+		if !dnsRollbackAllowed(p) {
+			t.Errorf("dnsRollbackAllowed(%q) = false, want true", p)
+		}
+	}
+	for _, p := range []string{
+		"/etc/passwd",
+		"/etc/netplan/../passwd",
+		"/etc/netplan/../00-miro.yaml",
+		"/etc/netplan/sub/00.yaml",
+		"/etc/netplan/00.yml",
+		"/etc/netplan//00.yaml",
+		"/etc/netplan/00.yaml/",
+		"/etc/netplan",
+		"relative.yaml",
+		"/etc/systemd/resolved.conf.d/a.yaml",
+		"/etc/systemd/resolved.conf.d/99miro.txt",
+		"/etc/systemd/resolved.conf.d/sub/99miro.conf",
+	} {
+		if dnsRollbackAllowed(p) {
+			t.Errorf("dnsRollbackAllowed(%q) = true, want false", p)
+		}
+	}
+}
+
+// TestRollbackRestoresDeletedAllowedFiles: a drop-in that disappears from
+// the current glob (and therefore t.Files) must still be restored from the
+// snapshot when RollbackAllow permits it.
+func TestRollbackRestoresDeletedAllowedFiles(t *testing.T) {
+	t.Setenv("MIRO_CONFIG_DIR", t.TempDir())
+	dir := t.TempDir()
+	netplan := filepath.Join(dir, "netplan")
+	resolved := filepath.Join(dir, "resolved.conf.d")
+	if err := os.MkdirAll(netplan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(resolved, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	yaml := filepath.Join(netplan, "00-miro-dns.yaml")
+	conf := filepath.Join(resolved, "99miro.conf")
+	cfg := filepath.Join(dir, "dns-state.json")
+	for p, body := range map[string]string{
+		yaml: "yaml-orig\n",
+		conf: "resolved-orig\n",
+		cfg:  "state-orig\n",
+	} {
+		if err := writeFile(p, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	allow := func(p string) bool {
+		return (filepath.Dir(p) == netplan && strings.HasSuffix(p, ".yaml")) ||
+			(filepath.Dir(p) == resolved && strings.HasSuffix(p, ".conf"))
+	}
+	tool := Tool{Name: "dns", Files: []string{cfg, yaml, conf}, RollbackAllow: allow}
+	if _, err := Snapshot(tool); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(yaml); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(conf); err != nil {
+		t.Fatal(err)
+	}
+	// The current glob no longer finds the deleted files.
+	current := Tool{Name: "dns", Files: []string{cfg}, RollbackAllow: allow}
+	msg, err := Rollback(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := readFile(yaml); data != "yaml-orig\n" {
+		t.Fatalf("deleted yaml not restored: %q", data)
+	}
+	if data, _ := readFile(conf); data != "resolved-orig\n" {
+		t.Fatalf("deleted resolved conf not restored: %q", data)
+	}
+	if !strings.Contains(msg, "rolled back dns") {
+		t.Fatalf("unexpected message: %s", msg)
+	}
+}
+
+// TestRollbackRejectsUnsafeAllowedPaths: forged meta.json entries outside
+// the allow function (/etc/passwd and a .. path) must be skipped and listed
+// in the rollback message.
+func TestRollbackRejectsUnsafeAllowedPaths(t *testing.T) {
+	t.Setenv("MIRO_CONFIG_DIR", t.TempDir())
+	dir := t.TempDir()
+	netplan := filepath.Join(dir, "netplan")
+	if err := os.MkdirAll(netplan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	yaml := filepath.Join(netplan, "00-miro-dns.yaml")
+	cfg := filepath.Join(dir, "dns-state.json")
+	if err := writeFile(yaml, "yaml-orig\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(cfg, "state-orig\n"); err != nil {
+		t.Fatal(err)
+	}
+	allow := func(p string) bool {
+		return filepath.Dir(p) == netplan && strings.HasSuffix(p, ".yaml") && filepath.Clean(p) == p
+	}
+	tool := Tool{Name: "dns", Files: []string{cfg, yaml}, RollbackAllow: allow}
+	if _, err := Snapshot(tool); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(yaml); err != nil {
+		t.Fatal(err)
+	}
+	list, err := ListBackups("dns")
+	if err != nil || len(list) == 0 {
+		t.Fatalf("no snapshot: %v", err)
+	}
+	metaPath := filepath.Join(list[0].Dir, "meta.json")
+	var m snapshotMeta
+	b, _ := os.ReadFile(metaPath)
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	dots := netplan + string(filepath.Separator) + ".." + string(filepath.Separator) + "escape.yaml"
+	m.Files["/etc/passwd"] = "evil"
+	m.Files[dots] = "evil"
+	b, _ = json.Marshal(m)
+	if err := os.WriteFile(metaPath, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := Rollback(Tool{Name: "dns", Files: []string{cfg}, RollbackAllow: allow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := readFile(yaml); data != "yaml-orig\n" {
+		t.Fatalf("allowed yaml not restored: %q", data)
+	}
+	if !strings.Contains(msg, "skipped: ") || !strings.Contains(msg, "/etc/passwd") || !strings.Contains(msg, dots) {
+		t.Fatalf("skipped paths not reported: %s", msg)
+	}
+}
+
+// TestRollbackSkipsSymlinkForAllowTools: a symlink under an allowed drop-in
+// directory is skipped rather than followed into its target.
+func TestRollbackSkipsSymlinkForAllowTools(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation may need privileges on Windows")
+	}
+	t.Setenv("MIRO_CONFIG_DIR", t.TempDir())
+	dir := t.TempDir()
+	netplan := filepath.Join(dir, "netplan")
+	if err := os.MkdirAll(netplan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "target.txt")
+	link := filepath.Join(netplan, "link.yaml")
+	cfg := filepath.Join(dir, "dns-state.json")
+	if err := writeFile(target, "old-target\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink failed: %v", err)
+	}
+	if err := writeFile(cfg, "state-orig\n"); err != nil {
+		t.Fatal(err)
+	}
+	allow := func(p string) bool {
+		return filepath.Dir(p) == netplan && strings.HasSuffix(p, ".yaml")
+	}
+	tool := Tool{Name: "dns", Files: []string{cfg, link}, RollbackAllow: allow}
+	if _, err := Snapshot(tool); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(target, "new-target\n"); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := Rollback(Tool{Name: "dns", Files: []string{cfg}, RollbackAllow: allow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := readFile(target); data != "new-target\n" {
+		t.Fatalf("rollback followed the symlink and changed its target: %q", data)
+	}
+	if !strings.Contains(msg, "skipped: ") || !strings.Contains(msg, link) {
+		t.Fatalf("symlink skip not reported: %s", msg)
+	}
+}
+
 // TestRollbackOnlyRestoresToolFiles: meta.json sits in a user-writable
 // directory, so a forged path outside t.Files must never be written.
 func TestRollbackOnlyRestoresToolFiles(t *testing.T) {

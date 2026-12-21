@@ -206,15 +206,25 @@ func rollbackSnapshot(t Tool) (string, error) {
 	}
 	// Only paths the tool declares are restored: meta.json lives in a
 	// directory the (possibly unprivileged) user can write, so it must not
-	// be able to make root write arbitrary files.
+	// be able to make root write arbitrary files. RollbackAllow lets a tool
+	// allow extra snapshot paths (e.g. a drop-in that dropped out of a glob).
 	allowed := map[string]bool{}
 	for _, f := range t.Files {
 		allowed[f] = true
 	}
 	restored := []string{}
+	skipped := []string{}
 	for _, orig := range sortedKeys(m.Files) {
 		stored := m.Files[orig]
-		if !allowed[orig] {
+		ok := allowed[orig] || (t.RollbackAllow != nil && t.RollbackAllow(orig))
+		if ok && t.RollbackAllow != nil {
+			// Never follow a symlink into a file outside the allowed area.
+			if info, lerr := os.Lstat(orig); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+				ok = false
+			}
+		}
+		if !ok {
+			skipped = append(skipped, orig)
 			continue
 		}
 		if stored == absentMarker {
@@ -239,7 +249,11 @@ func rollbackSnapshot(t Tool) (string, error) {
 		restored = append(restored, orig)
 	}
 	sort.Strings(restored)
+	sort.Strings(skipped)
 	msg := fmt.Sprintf("rolled back %s to %s (%s)", t.Name, m.Created, strings.Join(restored, ", "))
+	if len(skipped) > 0 {
+		msg += "; skipped: " + strings.Join(skipped, ", ")
+	}
 	if t.Reload != nil {
 		if err := t.Reload(); err != nil {
 			return "", fmt.Errorf("%s, but reload failed: %w", msg, err)

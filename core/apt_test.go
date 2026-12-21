@@ -3,6 +3,8 @@
 package core
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -75,6 +77,128 @@ func TestAptSecurityMirror(t *testing.T) {
 	// debian official
 	if got := aptSecurityMirror("https://deb.debian.org/debian", "debian"); got != "https://security.debian.org/debian-security" {
 		t.Fatalf("expected debian security, got %q", got)
+	}
+}
+
+func TestAptSecurityMirrorOverrideMatching(t *testing.T) {
+	liaraMain := "https://linux-mirror.liara.ir/repository/ubuntu"
+	liaraSec := "https://linux-mirror.liara.ir/repository/ubuntu-security"
+	shatelMain := "http://mirror.shatel.ir/ubuntu"
+	shatelSec := "http://mirror.shatel.ir/ubuntu-security"
+
+	for _, tc := range []struct{ main, sec string }{
+		{liaraMain, liaraSec},
+		{shatelMain, shatelSec},
+	} {
+		called := 0
+		probe := func(string, string, string) bool { called++; return false }
+		// Exact base and paths below it (base + "/") match the override.
+		if got := aptSecurityMirrorFor(tc.main, "ubuntu", "noble", "amd64", probe); got != tc.sec {
+			t.Fatalf("exact %s = %q, want %q", tc.main, got, tc.sec)
+		}
+		if got := aptSecurityMirrorFor(tc.main+"/extra", "ubuntu", "noble", "amd64", probe); got != tc.sec {
+			t.Fatalf("subpath %s = %q, want %q", tc.main, got, tc.sec)
+		}
+		if called != 0 {
+			t.Fatalf("plain/base-path override must not probe, called %d times", called)
+		}
+		// A prefix such as ubuntu-other is not the override base.
+		if got := aptSecurityMirrorFor(tc.main+"-other", "ubuntu", "noble", "amd64", probe); got != tc.main+"-other" {
+			t.Fatalf("sibling prefix %s = %q", tc.main, got)
+		}
+	}
+}
+
+func TestAptSecurityMirrorPortsProbe(t *testing.T) {
+	liaraMain := "https://linux-mirror.liara.ir/repository/ubuntu"
+	liaraSec := "https://linux-mirror.liara.ir/repository/ubuntu-security"
+	shatelMain := "http://mirror.shatel.ir/ubuntu"
+	shatelSec := "http://mirror.shatel.ir/ubuntu-security"
+
+	for _, tc := range []struct{ main, sec string }{
+		{liaraMain, liaraSec},
+		{shatelMain, shatelSec},
+	} {
+		ports := tc.main + "-ports"
+		arm64Candidate := ports + "-security"
+		var calls []string
+		probe := func(base, codename, arch string) bool {
+			calls = append(calls, base)
+			if codename != "noble" || arch != "arm64" {
+				t.Fatalf("probe arguments = %q %q", codename, arch)
+			}
+			return false
+		}
+		// Neither candidate lists arm64: keep the previous security base.
+		if got := aptSecurityMirrorFor(ports, "ubuntu", "noble", "arm64", probe); got != tc.sec {
+			t.Fatalf("ports fallback = %q, want %q", got, tc.sec)
+		}
+		if len(calls) != 2 || calls[0] != arm64Candidate || calls[1] != tc.sec {
+			t.Fatalf("probe candidates = %v", calls)
+		}
+
+		// The ports-specific path lists arm64: use it.
+		if got := aptSecurityMirrorFor(ports, "ubuntu", "noble", "arm64", func(base, _, _ string) bool {
+			return base == arm64Candidate
+		}); got != arm64Candidate {
+			t.Fatalf("ports-specific candidate = %q, want %q", got, arm64Candidate)
+		}
+
+		// Only the legacy security path lists arm64: use it.
+		if got := aptSecurityMirrorFor(ports, "ubuntu", "noble", "arm64", func(base, _, _ string) bool {
+			return base == tc.sec
+		}); got != tc.sec {
+			t.Fatalf("legacy security candidate = %q, want %q", got, tc.sec)
+		}
+
+		// amd64 uses the exact main override and does not probe.
+		probed := false
+		if got := aptSecurityMirrorFor(tc.main, "ubuntu", "noble", "amd64", func(string, string, string) bool {
+			probed = true
+			return true
+		}); got != tc.sec || probed {
+			t.Fatalf("amd64 base = %q, probed=%v", got, probed)
+		}
+	}
+}
+
+func TestAptReleaseHasArch(t *testing.T) {
+	seen := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case seen <- r.URL.Path:
+		default:
+		}
+		if strings.Contains(r.URL.Path, "missing") {
+			w.WriteHeader(404)
+			return
+		}
+		if strings.Contains(r.URL.Path, "other") {
+			w.Write([]byte("Architectures: amd64 i386\n"))
+			return
+		}
+		w.Write([]byte("Origin: Ubuntu\nArchitectures: amd64 arm64\nComponents: main\n"))
+	}))
+	defer srv.Close()
+	if !aptReleaseHasArch(srv.URL+"/ubuntu", "noble", "arm64") {
+		t.Fatal("Release listing arm64 should be healthy")
+	}
+	select {
+	case got := <-seen:
+		if got != "/ubuntu/dists/noble-security/Release" {
+			t.Fatalf("Release path = %q", got)
+		}
+	default:
+		t.Fatal("no Release request")
+	}
+	if aptReleaseHasArch(srv.URL+"/ubuntu", "noble", "riscv64") {
+		t.Fatal("missing architecture must be false")
+	}
+	if aptReleaseHasArch(srv.URL+"/other", "noble", "arm64") {
+		t.Fatal("Release without arm64 must be false")
+	}
+	if aptReleaseHasArch(srv.URL+"/missing", "noble", "arm64") {
+		t.Fatal("HTTP 404 Release must be false")
 	}
 }
 
@@ -249,6 +373,133 @@ func TestCommentDistroEntries(t *testing.T) {
 	}
 	if !strings.Contains(out, "deb http://archive.ubuntu.com/ubuntu noble main") {
 		t.Fatalf("noble entries should stay for codename jammy:\n%s", out)
+	}
+}
+
+func TestCommentDistroEntriesThirdParty(t *testing.T) {
+	in := "deb https://download.docker.com/linux/ubuntu jammy stable\n" +
+		"deb http://apt.postgresql.org/pub/repos/apt jammy-pgdg main\n" +
+		"deb http://archive.ubuntu.com/ubuntu jammy main\n" +
+		"deb [arch=amd64] http://security.ubuntu.com/ubuntu jammy-security main universe\n"
+	out, changed := commentDistroEntries(in, "jammy")
+	if !changed {
+		t.Fatal("expected the distro lines to change")
+	}
+	lines := strings.Split(out, "\n")
+	for i, want := range []string{
+		"deb https://download.docker.com/linux/ubuntu jammy stable",
+		"deb http://apt.postgresql.org/pub/repos/apt jammy-pgdg main",
+		"# deb http://archive.ubuntu.com/ubuntu jammy main",
+		"# deb [arch=amd64] http://security.ubuntu.com/ubuntu jammy-security main universe",
+	} {
+		if lines[i] != want {
+			t.Fatalf("line %d = %q, want %q", i, lines[i], want)
+		}
+	}
+
+	cases := []struct {
+		line     string
+		codename string
+		want     bool
+	}{
+		{"deb http://archive.ubuntu.com/ubuntu jammy main", "jammy", true},
+		{"deb http://archive.ubuntu.com/ubuntu/jammy main", "jammy", false},
+		{"deb http://archive.ubuntu.com/ubuntu/ jammy main", "jammy", true},
+		{"deb HTTP://ARCHIVE.UBUNTU.COM/UBUNTU/ jammy main", "jammy", true},
+		{"deb http://archive.ubuntu.com/ubuntu JAMMY main", "jammy", false}, // suite is case-sensitive
+		{"deb http://archive.ubuntu.com/ubuntu-ports jammy main restricted universe multiverse", "jammy", true},
+		{"deb http://archive.ubuntu.com/ubuntu jammy/updates main", "jammy", true},
+		{"deb http://archive.ubuntu.com/ubuntu jammy-proposed main", "jammy", true},
+		{"deb http://archive.ubuntu.com/ubuntu jammy-other main", "jammy", false},
+		{"deb http://archive.ubuntu.com/ubuntu jammy custom", "jammy", false},
+		{"deb http://archive.ubuntu.com/ubuntu jammy main custom", "jammy", false},
+		{"deb http://deb.debian.org/debian bookworm main contrib non-free non-free-firmware", "bookworm", true},
+		{"deb http://deb.debian.org/debian bookworm main non-free-firmware", "bookworm", true},
+		{"deb http://deb.debian.org/debian bookworm main universe", "bookworm", false},
+		{"deb http://deb.debian.org/debian-security bookworm-security main", "bookworm", true},
+		{"deb http://example.com/ubuntu jammy main", "jammy", true},
+		{"deb http://example.com/ubuntu-foo jammy main", "jammy", false},
+		{"deb-src http://archive.ubuntu.com/ubuntu jammy main", "jammy", true},
+		{"deb http://archive.ubuntu.com/ubuntu jammy", "jammy", false},
+	}
+	for _, tc := range cases {
+		_, got := commentDistroEntries(tc.line, tc.codename)
+		if got != tc.want {
+			t.Errorf("commentDistroEntries(%q, %q) = %v, want %v", tc.line, tc.codename, got, tc.want)
+		}
+	}
+}
+
+func TestAptDisableOldSourcesRoundTrip(t *testing.T) {
+	oldDir, oldList := aptOrigDir, aptSourcesList
+	aptOrigDir = t.TempDir()
+	aptSourcesList = filepath.Join(t.TempDir(), "sources.list")
+	defer func() { aptOrigDir, aptSourcesList = oldDir, oldList }()
+
+	original := "deb https://download.docker.com/linux/ubuntu jammy stable\n" +
+		"deb http://apt.postgresql.org/pub/repos/apt jammy-pgdg main\n" +
+		"deb http://archive.ubuntu.com/ubuntu jammy main\n" +
+		"deb [arch=amd64] http://security.ubuntu.com/ubuntu jammy-security main universe\n"
+	if err := os.WriteFile(aptSourcesList, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := aptDisableOldSources("jammy")
+	if err != nil || !changed {
+		t.Fatalf("disable: %v, changed=%v", err, changed)
+	}
+	data, err := os.ReadFile(aptSourcesList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := aptMarkerLine + "\n" +
+		"deb https://download.docker.com/linux/ubuntu jammy stable\n" +
+		"deb http://apt.postgresql.org/pub/repos/apt jammy-pgdg main\n" +
+		"# deb http://archive.ubuntu.com/ubuntu jammy main\n" +
+		"# deb [arch=amd64] http://security.ubuntu.com/ubuntu jammy-security main universe\n"
+	if string(data) != want {
+		t.Fatalf("disabled file:\n%s\nwant:\n%s", data, want)
+	}
+	msg, err := aptRestoreOriginal(aptSourcesList)
+	if err != nil || msg == "" {
+		t.Fatalf("restore: %q, %v", msg, err)
+	}
+	got, _ := os.ReadFile(aptSourcesList)
+	if string(got) != original {
+		t.Fatalf("restored file is not byte-for-byte the original:\n%q", got)
+	}
+}
+
+func TestAptProbeURL(t *testing.T) {
+	if got := aptProbeURLFor("https://mirror.example/ubuntu/", "ubuntu", "noble", "amd64"); got != "https://mirror.example/ubuntu/dists/noble/Release" {
+		t.Fatalf("amd64 probe = %q", got)
+	}
+	if got := aptProbeURLFor("https://mirror.example/ubuntu/", "ubuntu", "noble", "arm64"); got != "https://mirror.example/ubuntu-ports/dists/noble/Release" {
+		t.Fatalf("arm64 probe = %q", got)
+	}
+	if got := aptProbeURLFor("https://mirror.example/ubuntu", "debian", "bookworm", "arm64"); got != "https://mirror.example/debian/dists/bookworm/Release" {
+		t.Fatalf("debian probe = %q", got)
+	}
+
+	seen := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case seen <- r.URL.Path:
+		default:
+		}
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+	probe := aptProbeURLFor(srv.URL+"/ubuntu", "ubuntu", "noble", "arm64")
+	if _, err := pingURL(probe, func(status int, _ []byte) bool { return probeHealthy("apt", status) }); err != nil {
+		t.Fatalf("apt probe failed: %v", err)
+	}
+	select {
+	case got := <-seen:
+		if got != "/ubuntu-ports/dists/noble/Release" {
+			t.Fatalf("apt probe path = %q", got)
+		}
+	default:
+		t.Fatal("apt probe sent no request")
 	}
 }
 

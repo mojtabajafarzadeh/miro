@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -152,10 +153,38 @@ func dnsTool() Tool {
 		// back from the recorded state (restore the pre-miro DNS and clear
 		// the state); file-backed backends keep the snapshot rollback.
 		RollbackState: dnsRollbackState,
+		RollbackAllow: dnsRollbackAllowed,
 		// Latency is the response time of a real DNS query sent to the
 		// server, not an HTTP request to its address.
 		Ping: func(m Mirror) (time.Duration, error) { return PingDNS(m.URL) },
 	}
+}
+
+const (
+	dnsNetplanRollbackDir  = "/etc/netplan"
+	dnsResolvedRollbackDir = "/etc/systemd/resolved.conf.d"
+)
+
+// dnsRollbackAllowed permits restoring only clean absolute paths directly
+// inside the dns drop-in directories: *.yaml under /etc/netplan and *.conf
+// under /etc/systemd/resolved.conf.d. Everything else, including .. paths
+// and paths outside those directories (such as symlink targets), is rejected.
+func dnsRollbackAllowed(p string) bool {
+	return dnsRollbackAllowedIn(p, dnsNetplanRollbackDir, dnsResolvedRollbackDir)
+}
+
+func dnsRollbackAllowedIn(p, netplanDir, resolvedDir string) bool {
+	if p == "" || !strings.HasPrefix(p, "/") || path.Clean(p) != p {
+		return false
+	}
+	dir, base := path.Dir(p), path.Base(p)
+	switch dir {
+	case netplanDir:
+		return strings.HasSuffix(base, ".yaml")
+	case resolvedDir:
+		return strings.HasSuffix(base, ".conf")
+	}
+	return false
 }
 
 // winStaticRegPath is the registry key holding the interface's static DNS
@@ -174,19 +203,28 @@ func parseWinStaticDNS(v string) []string {
 	return strings.Fields(strings.NewReplacer(",", " ", ";", " ").Replace(v))
 }
 
+// winNetshGuard appends a PowerShell exit-code check after one native command.
+// PowerShell 5.1 does not stop or fail the script on a non-zero native exit
+// code, even with $ErrorActionPreference='Stop', so a failed netsh command
+// could otherwise be followed by later commands and reported as success.
+func winNetshGuard(cmd string) string {
+	return cmd + "; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+}
+
 // winNetshSet builds the netsh commands that put one family into the given
 // static state: the first server with "set dnsservers", later entries with
 // "add dnsservers". name='<idx>' selects the interface by index; validate=no
-// skips the reachability check netsh otherwise does.
+// skips the reachability check netsh otherwise does. Every command is
+// followed by a $LASTEXITCODE check.
 func winNetshSet(family string, idx string, servers []string) string {
 	fam := winNetshFamily(family)
 	pre := "netsh interface " + fam + " set dnsservers name='" + idx + "'"
 	if len(servers) == 0 {
-		return pre + " source=dhcp"
+		return winNetshGuard(pre + " source=dhcp")
 	}
-	parts := []string{pre + " source=static address=" + servers[0] + " validate=no"}
+	parts := []string{winNetshGuard(pre + " source=static address=" + servers[0] + " validate=no")}
 	for _, s := range servers[1:] {
-		parts = append(parts, "netsh interface "+fam+" add dnsservers name='"+idx+"' address="+s+" validate=no")
+		parts = append(parts, winNetshGuard("netsh interface "+fam+" add dnsservers name='"+idx+"' address="+s+" validate=no"))
 	}
 	// PowerShell 5.1 rejects '&' between commands; ';' works in both
 	// PowerShell and cmd.
@@ -197,7 +235,7 @@ func winNetshSet(family string, idx string, servers []string) string {
 // (source=static address=none): static configuration with no servers, so
 // DHCP/RA-provided resolvers are ignored for that family.
 func winNetshStaticNone(family string, idx string) string {
-	return "netsh interface " + winNetshFamily(family) + " set dnsservers name='" + idx + "' source=static address=none validate=no"
+	return winNetshGuard("netsh interface " + winNetshFamily(family) + " set dnsservers name='" + idx + "' source=static address=none validate=no")
 }
 
 // winNetshScript builds the netsh command(s) that put one family into the

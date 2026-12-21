@@ -48,21 +48,36 @@ printf 'Downloading miro %s (%s)...\n' "$VERSION" "$ASSET"
 curl -fsSL "$URL" -o "$TMP/miro" || { err "download failed"; exit 1; }
 
 # Verify the binary against the release's sha256sums.txt before installing it.
+# Releases v0.1.0-v0.1.7 predate sha256sums.txt: a 404 for those versions is
+# warned about and skipped; every other failure still aborts the install.
 SUMS_URL="https://github.com/${REPO}/releases/download/${VERSION}/sha256sums.txt"
-curl -fsSL "$SUMS_URL" -o "$TMP/sha256sums.txt" || { err "could not download $SUMS_URL"; exit 1; }
-EXPECTED="$(awk -v a="$ASSET" '$2 == a || $2 == "*"a { print $1; exit }' "$TMP/sha256sums.txt")"
-if [ -z "$EXPECTED" ]; then
-  err "no checksum for $ASSET in sha256sums.txt"
-  exit 1
+SUMS_CODE="$(curl -sSL -w '%{http_code}' -o "$TMP/sha256sums.txt" "$SUMS_URL")" || SUMS_CODE="000"
+SKIP_SUMS=""
+if [ "$SUMS_CODE" = "404" ]; then
+  case "$VERSION" in
+    v0.1.[0-7]) SKIP_SUMS=1 ;;
+  esac
 fi
-if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL="$(sha256sum "$TMP/miro" | awk '{print $1}')"
+if [ -n "$SKIP_SUMS" ]; then
+  printf 'warning: %s has no sha256sums.txt; skipping checksum verification\n' "$VERSION" >&2
+elif [ "$SUMS_CODE" != "200" ]; then
+  err "could not download $SUMS_URL (HTTP $SUMS_CODE)"
+  exit 1
 else
-  ACTUAL="$(shasum -a 256 "$TMP/miro" | awk '{print $1}')"
-fi
-if [ "$EXPECTED" != "$ACTUAL" ]; then
-  err "checksum mismatch for $ASSET (expected $EXPECTED, got $ACTUAL)"
-  exit 1
+  EXPECTED="$(awk -v a="$ASSET" '$2 == a || $2 == "*"a { print $1; exit }' "$TMP/sha256sums.txt")"
+  if [ -z "$EXPECTED" ]; then
+    err "no checksum for $ASSET in sha256sums.txt"
+    exit 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL="$(sha256sum "$TMP/miro" | awk '{print $1}')"
+  else
+    ACTUAL="$(shasum -a 256 "$TMP/miro" | awk '{print $1}')"
+  fi
+  if [ "$EXPECTED" != "$ACTUAL" ]; then
+    err "checksum mismatch for $ASSET (expected $EXPECTED, got $ACTUAL)"
+    exit 1
+  fi
 fi
 chmod +x "$TMP/miro"
 

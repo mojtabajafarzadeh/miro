@@ -45,6 +45,12 @@ type Tool struct {
 	// the snapshot alone would only restore dns-state.json and leave the
 	// system DNS untouched.
 	RollbackState func() (string, error)
+	// RollbackAllow, when non-nil, permits restoring additional snapshot
+	// paths besides the exact t.Files entries. It is for files that were in
+	// the snapshot but later dropped out of a glob (e.g. a deleted netplan or
+	// resolved drop-in). Paths it rejects are skipped and listed in the
+	// rollback message. A symlink is not followed for tools that set it.
+	RollbackAllow func(path string) bool
 	// Ping measures the latency of one entry. nil means the default HTTP
 	// ping of the entry's URL; tools like dns override it with a real DNS
 	// query so the number reflects query response time.
