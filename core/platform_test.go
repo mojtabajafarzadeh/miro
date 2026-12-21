@@ -28,3 +28,20 @@ func TestGoEnvFileMatchesGo(t *testing.T) {
 		t.Fatalf("GOENV=off must fall back to the default path, got %q", goEnvFile())
 	}
 }
+
+// TestSudoIdentityXDG: a preserved XDG_CONFIG_HOME counts only when it is
+// not root's; sudo usually resets it.
+func TestSudoIdentityXDG(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "/home/amiram/.config-x")
+	if got := userXDG(); got != "/home/amiram/.config-x" {
+		t.Fatalf("user XDG = %q", got)
+	}
+	t.Setenv("XDG_CONFIG_HOME", "/root/.config")
+	if got := userXDG(); got != "" {
+		t.Fatalf("root XDG must be ignored, got %q", got)
+	}
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if got := userXDG(); got != "" {
+		t.Fatalf("unset XDG = %q", got)
+	}
+}

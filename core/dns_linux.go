@@ -531,6 +531,20 @@ func nmBoolString(b bool) string {
 	return "no"
 }
 
+// nmRestoreValues puts a connection back to explicit per-family DNS lists
+// and ignore-auto-dns flags, then brings it up. Used when a modify succeeded
+// but `connection up` failed, before anything was recorded in state.
+func nmRestoreValues(conn string, v4, v6 []string, ig4, ig6 bool) error {
+	if _, err := sh("nmcli", "connection", "modify", conn,
+		"ipv4.dns", strings.Join(v4, " "), "ipv4.ignore-auto-dns", nmBoolString(ig4),
+		"ipv6.dns", strings.Join(v6, " "), "ipv6.ignore-auto-dns", nmBoolString(ig6),
+	); err != nil {
+		return err
+	}
+	_, err := sh("nmcli", "connection", "up", conn)
+	return err
+}
+
 // nmSplitServers splits servers by family into the space-separated forms
 // nmcli expects for ipv4.dns and ipv6.dns. Built-in servers are IPv4-only, so
 // v6 is normally "".
@@ -582,6 +596,15 @@ func (b dnsBackend) applyNM(servers []string) (string, error) {
 	v4, v6 := nmSplitServers(servers)
 	log, err := nmSetDNS(conn, v4, v6, true, true)
 	if err != nil {
+		// The profile may already be modified even though `connection up`
+		// failed; nothing is recorded yet, so put the pre-miro values back
+		// instead of losing them.
+		if cerr == nil {
+			if rerr := nmRestoreValues(conn, preV4, preV6, preIg4, preIg6); rerr != nil {
+				return "", fmt.Errorf("%v (restoring the original DNS also failed: %v)", err, rerr)
+			}
+			return "", fmt.Errorf("%v (original DNS restored)", err)
+		}
 		return "", err
 	}
 	st := dnsState{Known: cerr == nil, ResolvMode: -1, Backend: "networkmanager"}

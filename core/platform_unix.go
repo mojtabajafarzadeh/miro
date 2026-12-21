@@ -21,16 +21,24 @@ func runCmd(name string, args ...string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
+// runCmdWithEnv is runCmd with an explicit environment (used under sudo so
+// the invoked tool sees the invoking user's HOME).
+func runCmdWithEnv(name string, env []string, args ...string) ([]byte, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Env = env
+	return cmd.CombinedOutput()
+}
+
 func configHome() string {
 	// Under sudo, os.UserConfigDir() is root's ($HOME=/root or /root/.config),
 	// so miro run as `miro` and `sudo miro` would use separate custom.json,
 	// backups and dns-state.json. Use the invoking user's config dir instead.
 	if u := sudoUser(); u != nil {
-		// sudo resets XDG_CONFIG_HOME (env_reset) or leaves root's value;
-		// either way it is not the invoking user's, so use their ~/.config.
-		// Matching miro run as the user (~/.config/miro unless they set
-		// XDG_CONFIG_HOME): sudo does not pass XDG_CONFIG_HOME through, so
-		// the shared location is the user's ~/.config.
+		// Match miro run as the user: their XDG_CONFIG_HOME when sudo kept
+		// it, otherwise ~/.config.
+		if u.xdg != "" {
+			return u.xdg
+		}
 		return filepath.Join(u.home, ".config")
 	}
 	if d, err := os.UserConfigDir(); err == nil && d != "" {
@@ -49,7 +57,22 @@ func sudoUser() *sudoIdentity {
 	if name == "" || name == "root" {
 		return nil
 	}
-	return lookupSudoUser(name, os.Getenv("SUDO_UID"), os.Getenv("SUDO_GID"), readPasswd())
+	u := lookupSudoUser(name, os.Getenv("SUDO_UID"), os.Getenv("SUDO_GID"), readPasswd())
+	if u != nil {
+		u.xdg = userXDG()
+	}
+	return u
+}
+
+// userXDG is the invoking user's XDG_CONFIG_HOME: sudo usually resets it, and
+// a preserved value could still be root's, so only a non-root path counts
+// ("" means the user's ~/.config applies).
+func userXDG() string {
+	x := os.Getenv("XDG_CONFIG_HOME")
+	if x == "" || strings.HasPrefix(x, "/root") {
+		return ""
+	}
+	return x
 }
 
 // chownToSudo hands a file or directory created under sudo back to the
@@ -98,10 +121,14 @@ func localAppDataDir() string { return "" }
 // xdgConfigHome returns $XDG_CONFIG_HOME or ~/.config. Tools like uv, pip
 // and composer follow XDG on Unix (uv uses ~/.config on macOS too).
 func xdgConfigHome() string {
-	if sudoUser() == nil {
-		if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
-			return d
+	if u := sudoUser(); u != nil {
+		if u.xdg != "" {
+			return u.xdg
 		}
+		return filepath.Join(u.home, ".config")
+	}
+	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
+		return d
 	}
 	return filepath.Join(home(), ".config")
 }

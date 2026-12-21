@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -190,5 +191,55 @@ func TestRollbackCallsReload(t *testing.T) {
 	}
 	if _, err := Rollback(tool2); err == nil || !strings.Contains(err.Error(), "reload failed") {
 		t.Fatalf("expected reload error, got %v", err)
+	}
+}
+
+// TestRollbackOnlyRestoresToolFiles: meta.json sits in a user-writable
+// directory, so a forged path outside t.Files must never be written.
+func TestRollbackOnlyRestoresToolFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod/ownership semantics differ on Windows")
+	}
+	t.Setenv("MIRO_CONFIG_DIR", t.TempDir())
+	dir := t.TempDir()
+	tool := fakeTool(dir)
+	cfg := tool.Files[0]
+	if err := writeFile(cfg, "orig\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Snapshot(tool); err != nil {
+		t.Fatal(err)
+	}
+	// forge an extra entry in the newest snapshot's meta.json
+	list, err := ListBackups("fake")
+	if err != nil || len(list) == 0 {
+		t.Fatal(err)
+	}
+	metaPath := filepath.Join(list[0].Dir, "meta.json")
+	var m snapshotMeta
+	b, _ := os.ReadFile(metaPath)
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(dir, "victim")
+	if err := writeFile(victim, "victim-orig\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(filepath.Join(list[0].Dir, "evil"), "pwned\n"); err != nil {
+		t.Fatal(err)
+	}
+	m.Files[victim] = "evil"
+	b, _ = json.Marshal(m)
+	if err := os.WriteFile(metaPath, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(tool); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := readFile(victim); data != "victim-orig\n" {
+		t.Fatalf("rollback wrote a path outside t.Files: %q", data)
+	}
+	if data, _ := readFile(cfg); data != "orig\n" {
+		t.Fatalf("declared file not restored: %q", data)
 	}
 }

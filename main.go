@@ -44,6 +44,10 @@ func main() {
 		case "backups":
 			runBackups(os.Args[2:])
 			return
+		default:
+			fmt.Fprintf(os.Stderr, "error: unknown command %q\n\n", os.Args[1])
+			fmt.Fprint(os.Stderr, usageText())
+			os.Exit(2)
 		}
 	}
 	p := tea.NewProgram(ui.New(core.Tools()), tea.WithAltScreen())

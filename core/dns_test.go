@@ -463,7 +463,8 @@ func TestWinNetshScript(t *testing.T) {
 		t.Fatalf("v4 dhcp = %q", g)
 	}
 	g := winNetshScript("IPv6", "7", []string{"2606:4700::1111", "2606:4700::1001"}, false)
-	want := "netsh interface ipv6 set dnsservers name='7' source=static address=2606:4700::1111 validate=no & netsh interface ipv6 add dnsservers name='7' address=2606:4700::1001 validate=no"
+	// ';' not '&': PowerShell 5.1 rejects '&' between commands
+	want := "netsh interface ipv6 set dnsservers name='7' source=static address=2606:4700::1111 validate=no; netsh interface ipv6 add dnsservers name='7' address=2606:4700::1001 validate=no"
 	if g != want {
 		t.Fatalf("v6 list = %q want %q", g, want)
 	}
@@ -490,5 +491,56 @@ func TestLookupSudoUser(t *testing.T) {
 	}
 	if homeFor("/root", nil) != "/root" {
 		t.Fatal("homeFor without sudo should keep process home")
+	}
+}
+
+// TestCommitStateBackendChange: state recorded by a different backend is
+// replaced, so unset cannot be refused forever after the backend changed.
+func TestCommitStateBackendChange(t *testing.T) {
+	t.Setenv("MIRO_CONFIG_DIR", t.TempDir())
+	commitDNSState(dnsState{Original: "9.9.9.9", Known: true, ResolvMode: -1, Backend: "resolved"})
+	// same backend: the first original wins
+	commitDNSState(dnsState{Original: "1.1.1.1", Known: true, ResolvMode: -1, Backend: "resolved"})
+	if st, _ := loadDNSStateFull(); st.Original != "9.9.9.9" {
+		t.Fatalf("same backend must keep the first original, got %q", st.Original)
+	}
+	// different backend: state is replaced with the new backend's original
+	commitDNSState(dnsState{Original: "8.8.8.8", Known: true, ResolvMode: -1, Backend: "networkmanager"})
+	st, ok := loadDNSStateFull()
+	if !ok || st.Original != "8.8.8.8" || st.Backend != "networkmanager" {
+		t.Fatalf("state not replaced: %#v", st)
+	}
+	// unset's backend check (checkDNSStateBackend, linux-only) passes now:
+	// the recorded backend equals the current one.
+	if st.Backend != "networkmanager" {
+		t.Fatalf("unset would still refuse: recorded %q", st.Backend)
+	}
+	// old state without backend gets the backend filled in, original kept
+	t.Setenv("MIRO_CONFIG_DIR", t.TempDir())
+	commitDNSState(dnsState{Original: "7.7.7.7", Known: true, ResolvMode: -1})
+	commitDNSState(dnsState{Original: "2.2.2.2", Known: true, ResolvMode: -1, Backend: "wsl"})
+	if st, _ := loadDNSStateFull(); st.Original != "7.7.7.7" || st.Backend != "wsl" {
+		t.Fatalf("legacy state not backfilled: %#v", st)
+	}
+}
+
+// TestSudoEnv: under sudo, HOME (and XDG_CONFIG_HOME) come from the invoking
+// user, never from the inherited environment.
+func TestSudoEnv(t *testing.T) {
+	env := []string{"HOME=/root", "XDG_CONFIG_HOME=/root/.config", "PATH=/usr/bin", "GOENV=/root/x"}
+	got := sudoEnv(env, "/home/amiram", "/home/amiram/.cfg")
+	joined := strings.Join(got, " ")
+	for _, want := range []string{"HOME=/home/amiram", "XDG_CONFIG_HOME=/home/amiram/.cfg", "PATH=/usr/bin", "GOENV=/root/x"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in %q", want, joined)
+		}
+	}
+	if strings.Contains(joined, "HOME=/root") || strings.Contains(joined, "/root/.config") {
+		t.Fatalf("root values leaked: %q", joined)
+	}
+	// no XDG for the user: inherited value is dropped, ~/.config applies
+	got = sudoEnv(env, "/home/amiram", "")
+	if strings.Contains(strings.Join(got, " "), "XDG_CONFIG_HOME") {
+		t.Fatalf("root XDG should be dropped: %q", got)
 	}
 }

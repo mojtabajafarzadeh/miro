@@ -156,6 +156,17 @@ func HasBackups(tool string) bool {
 	return len(l) > 0
 }
 
+// sortedKeys returns the keys of m in sorted order (deterministic restore
+// order and log output).
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // Rollback restores the newest snapshot for the tool byte-for-byte, deleting
 // files that did not exist at snapshot time. Before restoring it takes a
 // fresh snapshot named <tool>-pre-rollback-<ts> so the rollback itself is
@@ -193,8 +204,19 @@ func rollbackSnapshot(t Tool) (string, error) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		return "", err
 	}
+	// Only paths the tool declares are restored: meta.json lives in a
+	// directory the (possibly unprivileged) user can write, so it must not
+	// be able to make root write arbitrary files.
+	allowed := map[string]bool{}
+	for _, f := range t.Files {
+		allowed[f] = true
+	}
 	restored := []string{}
-	for orig, stored := range m.Files {
+	for _, orig := range sortedKeys(m.Files) {
+		stored := m.Files[orig]
+		if !allowed[orig] {
+			continue
+		}
 		if stored == absentMarker {
 			if err := os.Remove(orig); err != nil && !os.IsNotExist(err) {
 				return "", fmt.Errorf("restore %s: %w", orig, err)

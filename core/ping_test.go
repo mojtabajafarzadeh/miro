@@ -69,3 +69,28 @@ func TestPingBadURL(t *testing.T) {
 }
 
 var _ = time.Second
+
+func TestPingRejectsHTTPError(t *testing.T) {
+	for _, code := range []int{403, 404, 503} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+		}))
+		if _, err := Ping(srv.URL); err == nil {
+			srv.Close()
+			t.Fatalf("HTTP %d must not count as a working mirror", code)
+		}
+		srv.Close()
+	}
+	// HEAD refused but GET fine: still succeeds
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(405)
+			return
+		}
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+	if _, err := Ping(srv.URL); err != nil {
+		t.Fatalf("GET fallback failed: %v", err)
+	}
+}

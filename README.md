@@ -25,6 +25,8 @@ irm https://raw.githubusercontent.com/mojtabajafarzadeh/miro/main/install.ps1 | 
 
 This downloads the latest release binary for your OS/architecture and installs
 it (Linux/macOS: `~/.local/bin/miro`; Windows: `%LOCALAPPDATA%\Programs\miro\miro.exe`).
+Both installers verify the binary against the release's `sha256sums.txt`
+before installing it and abort on a mismatch.
 Overrides: `MIRO_INSTALL_DIR`, `MIRO_VERSION`. No sudo/admin needed.
 
 Alternative — build from source:
@@ -112,8 +114,9 @@ each rollback, so a rollback is itself undoable.
   `/etc/docker/daemon.json`) and need `sudo`. When you run miro **without**
   root, these tools carry a `⚠` marker in the list; hovering one shows
   `⚠  <tool>` with a re-run hint above the list, and their detail screen shows
-  a warning — re-run elevated (`sudo miro`, or as Administrator on Windows) to
-  use them. `apt` exists on Linux only (it is not compiled into the macOS or
+  a warning — re-run elevated to use them: `sudo "$(command -v miro)"` (sudo's
+  `secure_path` usually does not include `~/.local/bin`, so plain `sudo miro`
+  may say "command not found"), or as Administrator on Windows. `apt` exists on Linux only (it is not compiled into the macOS or
   Windows builds). On macOS and Windows, `docker` writes
   `~/.docker/daemon.json` / `%USERPROFILE%\.docker\daemon.json` as your user
   (no sudo; restart Docker Desktop).
@@ -204,7 +207,9 @@ each rollback, so a rollback is itself undoable.
   directory (`SUDO_USER` in `/etc/passwd`) instead of root's, so custom
   mirrors, backups, `dns-state.json` and per-tool config files such as
   `.npmrc` are the same whether miro runs with or without sudo; files miro
-  creates in the user's home are handed back to that user.
+  creates in the user's home are handed back to that user. Because the
+  installer puts the binary in `~/.local/bin`, start it under sudo by full
+  path: `sudo "$(command -v miro)"`.
 - If `HTTP_PROXY`/`HTTPS_PROXY` is set, a notice in the list shows that ping
   traffic routes via that proxy (per-mirror `NO_PROXY` exclusions honored).
 - Config files written (Linux paths; Windows equivalents in parentheses):

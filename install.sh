@@ -46,6 +46,24 @@ trap 'rm -rf "$TMP"' EXIT
 
 printf 'Downloading miro %s (%s)...\n' "$VERSION" "$ASSET"
 curl -fsSL "$URL" -o "$TMP/miro" || { err "download failed"; exit 1; }
+
+# Verify the binary against the release's sha256sums.txt before installing it.
+SUMS_URL="https://github.com/${REPO}/releases/download/${VERSION}/sha256sums.txt"
+curl -fsSL "$SUMS_URL" -o "$TMP/sha256sums.txt" || { err "could not download $SUMS_URL"; exit 1; }
+EXPECTED="$(awk -v a="$ASSET" '$2 == a || $2 == "*"a { print $1; exit }' "$TMP/sha256sums.txt")"
+if [ -z "$EXPECTED" ]; then
+  err "no checksum for $ASSET in sha256sums.txt"
+  exit 1
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL="$(sha256sum "$TMP/miro" | awk '{print $1}')"
+else
+  ACTUAL="$(shasum -a 256 "$TMP/miro" | awk '{print $1}')"
+fi
+if [ "$EXPECTED" != "$ACTUAL" ]; then
+  err "checksum mismatch for $ASSET (expected $EXPECTED, got $ACTUAL)"
+  exit 1
+fi
 chmod +x "$TMP/miro"
 
 mkdir -p "$DEST"

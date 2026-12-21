@@ -66,9 +66,22 @@ func saveDNSStateFull(st dnsState) {
 // behind.
 func commitDNSState(st dnsState) {
 	if _, err := readFile(dnsStateFile()); err == nil {
-		// Keep a recorded original, but record the backend that actually
-		// applied the latest change so unset checks the right one.
-		if cur, ok := loadDNSStateFull(); ok && cur.Backend == "" && st.Backend != "" {
+		cur, ok := loadDNSStateFull()
+		if !ok {
+			_ = writeJSON(dnsStateFile(), st)
+			return
+		}
+		if cur.Backend != "" && st.Backend != "" && cur.Backend != st.Backend {
+			// The backend changed between applies (e.g. resolved -> NM):
+			// the old original can no longer be restored through the old
+			// backend, so keep the state of the backend that applied now.
+			// Otherwise unset would refuse forever with a backend mismatch.
+			_ = writeJSON(dnsStateFile(), st)
+			return
+		}
+		// Same backend: keep the recorded original, but fill in a backend
+		// missing from state written by older builds.
+		if cur.Backend == "" && st.Backend != "" {
 			cur.Backend = st.Backend
 			_ = writeJSON(dnsStateFile(), cur)
 		}
@@ -175,7 +188,9 @@ func winNetshSet(family string, idx string, servers []string) string {
 	for _, s := range servers[1:] {
 		parts = append(parts, "netsh interface "+fam+" add dnsservers name='"+idx+"' address="+s+" validate=no")
 	}
-	return strings.Join(parts, " & ")
+	// PowerShell 5.1 rejects '&' between commands; ';' works in both
+	// PowerShell and cmd.
+	return strings.Join(parts, "; ")
 }
 
 // winNetshStaticNone is the command that gives a family an empty static list

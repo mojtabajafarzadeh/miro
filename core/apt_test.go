@@ -5,6 +5,7 @@ package core
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -217,5 +218,63 @@ func TestAptUnsetRestoresOriginal(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(replaced); string(got) != "cloud-init generated\n" {
 		t.Fatalf("restored wrong content: %q", got)
+	}
+}
+
+func TestCommentDistroEntries(t *testing.T) {
+	in := "deb http://archive.ubuntu.com/ubuntu noble main\n" +
+		"deb http://archive.ubuntu.com/ubuntu noble-updates main\n" +
+		"deb http://archive.ubuntu.com/ubuntu noble-security main # sec\n" +
+		"deb [arch=amd64 signed-by=/k.gpg] http://x/ubuntu jammy main\n" +
+		"deb https://deb.nodesource.com/node_24.x nodistro main\n" +
+		"# deb http://already/commented noble main\n"
+	out, changed := commentDistroEntries(in, "noble")
+	if !changed {
+		t.Fatal("expected changes")
+	}
+	for _, want := range []string{
+		"# deb http://archive.ubuntu.com/ubuntu noble main",
+		"# deb http://archive.ubuntu.com/ubuntu noble-updates main",
+		"# deb http://archive.ubuntu.com/ubuntu noble-security main # sec",
+		"deb https://deb.nodesource.com/node_24.x nodistro main",
+	} {
+		if !strings.Contains(out, want+"\n") && !strings.HasSuffix(out, want) {
+			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+	// other codename: options bracket skipped, suite "jammy" does not match
+	out, changed = commentDistroEntries(in, "jammy")
+	if !changed || !strings.Contains(out, "# deb [arch=amd64 signed-by=/k.gpg] http://x/ubuntu jammy main") {
+		t.Fatalf("options bracket not handled:\n%s", out)
+	}
+	if !strings.Contains(out, "deb http://archive.ubuntu.com/ubuntu noble main") {
+		t.Fatalf("noble entries should stay for codename jammy:\n%s", out)
+	}
+}
+
+func TestAptArchBase(t *testing.T) {
+	base := "https://mirror.example/ubuntu"
+	got := aptArchBase(base)
+	if runtime.GOARCH == "amd64" || runtime.GOARCH == "386" {
+		if got != base {
+			t.Fatalf("x86 should keep %q, got %q", base, got)
+		}
+		return
+	}
+	if got != base+"-ports" {
+		t.Fatalf("non-x86 should use ports, got %q", got)
+	}
+}
+
+func TestKnownMirrorLabel(t *testing.T) {
+	// most specific pattern wins, deterministically
+	if got := knownMirrorLabel("http://mirrors.aliyun.com/ubuntu/"); got != "https://mirrors.aliyun.com/ubuntu/" {
+		t.Fatalf("got %q", got)
+	}
+	if got := knownMirrorLabel("http://mirrors.aliyun.com/pypi/"); got != "https://mirrors.aliyun.com" {
+		t.Fatalf("got %q", got)
+	}
+	if got := knownMirrorLabel("http://unknown.example/x"); got != "" {
+		t.Fatalf("unknown should be empty, got %q", got)
 	}
 }

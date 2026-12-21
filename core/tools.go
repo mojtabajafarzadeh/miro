@@ -253,58 +253,29 @@ func bunTool() Tool {
 			if err != nil {
 				return "", fmt.Errorf("default (https://registry.npmjs.org)")
 			}
-			for _, line := range strings.Split(data, "\n") {
-				if strings.HasPrefix(strings.TrimSpace(line), "registry") &&
-					strings.Contains(line, "=") && !strings.Contains(line, "#") {
-					parts := strings.SplitN(line, "=", 2)
-					v := strings.Trim(strings.TrimSpace(parts[1]), `"'`)
-					if v != "" {
-						return v, nil
-					}
-				}
+			if v, ok := tomlSectionValue(data, "[install]", "registry"); ok && v != "" {
+				return v, nil
 			}
 			return "", fmt.Errorf("default (https://registry.npmjs.org)")
 		},
 		Apply: func(url string) (string, error) {
 			data, _ := readFile(cfg)
-			var lines []string
-			replaced := false
-			for _, line := range strings.Split(data, "\n") {
-				t := strings.TrimSpace(line)
-				if strings.HasPrefix(t, "registry") && strings.Contains(line, "=") && !strings.Contains(line, "#") {
-					lines = append(lines, "registry = \""+url+"\"")
-					replaced = true
-					continue
-				}
-				lines = append(lines, line)
-			}
-			if !replaced {
-				if len(strings.TrimSpace(data)) > 0 {
-					lines = append(lines, "")
-				}
-				lines = append(lines, "[install]", "registry = \""+url+"\"")
-			}
-			if err := writeFile(cfg, strings.Join(lines, "\n")); err != nil {
+			// Only the registry key inside [install] is touched: it may carry
+			// a trailing comment, and appending a second [install] section
+			// would make the TOML invalid.
+			out := setTomlKeyInSection(data, "[install]", "registry", `"`+url+`"`)
+			if err := writeFile(cfg, out); err != nil {
 				return "", err
 			}
 			return "wrote " + cfg, nil
 		},
 		Unset: func() (string, error) {
 			data, _ := readFile(cfg)
-			var out []string
-			removed := false
-			for _, line := range strings.Split(data, "\n") {
-				t := strings.TrimSpace(line)
-				if strings.HasPrefix(t, "registry") && strings.Contains(line, "=") && !strings.Contains(line, "#") {
-					removed = true
-					continue
-				}
-				out = append(out, line)
-			}
-			if !removed {
+			if _, ok := tomlSectionValue(data, "[install]", "registry"); !ok {
 				return "", fmt.Errorf("nothing to unset")
 			}
-			if err := writeFile(cfg, strings.Join(out, "\n")); err != nil {
+			out := removeTomlKey(data, "[install]", "registry")
+			if err := writeFile(cfg, out); err != nil {
 				return "", err
 			}
 			return "wrote " + cfg, nil
@@ -332,9 +303,8 @@ func cargoTool() Tool {
 			if err != nil {
 				return "", fmt.Errorf("default (https://index.crates.io)")
 			}
-			re := regexp.MustCompile(`(?m)^\s*registry\s*=\s*"([^"]+)"`)
-			if m := re.FindStringSubmatch(data); m != nil {
-				return m[1], nil
+			if v, ok := tomlSectionValue(data, "[source.mirror]", "registry"); ok && v != "" {
+				return cargoMirrorURL(v), nil
 			}
 			return "", fmt.Errorf("default (https://index.crates.io)")
 		},
@@ -343,15 +313,11 @@ func cargoTool() Tool {
 			if strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "sparse+") {
 				registry = "sparse+" + url
 			}
-			repl := map[string]string{
-				"[source.crates-io]": "replace-with = \"mirror\"",
-				"[source.mirror]":    "registry = \"" + registry + "\"",
-			}
 			data, _ := readFile(cfg)
-			if strings.TrimSpace(data) == "" {
-				data = "[source.crates-io]\n"
+			out, err := cargoApplyConfig(data, registry)
+			if err != nil {
+				return "", err
 			}
-			out := replaceTomlSections(data, repl)
 			if err := writeFile(cfg, out); err != nil {
 				return "", err
 			}
@@ -359,7 +325,7 @@ func cargoTool() Tool {
 		},
 		Unset: func() (string, error) {
 			data, _ := readFile(cfg)
-			out := removeTomlSections(data, "[source.crates-io]", "[source.mirror]")
+			out := cargoUnsetConfig(data)
 			if out == data {
 				return "", fmt.Errorf("nothing to unset")
 			}
@@ -401,6 +367,35 @@ func cargoTool() Tool {
 	}
 }
 
+// cargoMirrorURL returns the mirror URL from a cargo registry value: cargo
+// needs the sparse+ scheme prefix, the UI compares plain URLs.
+func cargoMirrorURL(registry string) string {
+	return strings.TrimPrefix(registry, "sparse+")
+}
+
+// cargoApplyConfig sets the mirror source in a cargo config.toml. It never
+// overwrites someone else's source replacement (e.g. vendoring:
+// replace-with = "vendored-sources"), which would break vendored builds.
+func cargoApplyConfig(data, registry string) (string, error) {
+	if cur, ok := tomlSectionValue(data, "[source.crates-io]", "replace-with"); ok && cur != "mirror" {
+		return "", fmt.Errorf("[source.crates-io] replace-with is %q; remove it first (vendored builds rely on it)", cur)
+	}
+	out := setTomlKeyInSection(data, "[source.mirror]", "registry", `"`+registry+`"`)
+	return setTomlKeyInSection(out, "[source.crates-io]", "replace-with", `"mirror"`), nil
+}
+
+// cargoUnsetConfig removes miro's keys and the tables it left empty.
+func cargoUnsetConfig(data string) string {
+	out := removeTomlKey(data, "[source.crates-io]", "replace-with")
+	out = removeTomlKey(out, "[source.mirror]", "registry")
+	for _, h := range []string{"[source.crates-io]", "[source.mirror]"} {
+		if exists, empty := tomlSectionState(out, h); exists && empty {
+			out = removeTomlSections(out, h)
+		}
+	}
+	return out
+}
+
 // ---- docker ----
 
 func dockerTool() Tool {
@@ -410,9 +405,10 @@ func dockerTool() Tool {
 		Desc:      "Docker daemon registry-mirrors (" + dockerDaemonFile() + ")",
 		NeedsRoot: dockerNeedsRoot(),
 		Mirrors: []Mirror{
-			Mirror{Name: "USTC", URL: "https://docker.mirrors.ustc.edu.cn"},
+			// USTC and NetEase 163 mirrors were removed: they no longer
+			// resolve/answer (checked 2026-12). Tencent's is reachable only
+			// from inside Tencent Cloud.
 			Mirror{Name: "Tencent Cloud", URL: "https://mirror.ccs.tencentyun.com"},
-			Mirror{Name: "NetEase 163", URL: "https://hub-mirror.c.163.com"},
 			Mirror{Name: "Shecan (Iran)", URL: "https://mirror-docker.pkg.shecan.ir/"},
 			Mirror{Name: "Runflare (Iran)", URL: "https://mirror-docker.runflare.com"},
 			Mirror{Name: "Pardisco (Iran)", URL: "https://mirrors.pardisco.co"},
@@ -434,9 +430,9 @@ func dockerTool() Tool {
 			return "", fmt.Errorf("unset")
 		},
 		Apply: func(url string) (string, error) {
-			var m map[string]any
-			if err := readJSON(cfg, &m); err != nil {
-				m = map[string]any{}
+			m, err := readJSONMap(cfg)
+			if err != nil {
+				return "", fmt.Errorf("not touching %s: %v (fix or remove it first)", cfg, err)
 			}
 			m["registry-mirrors"] = []string{url}
 			if err := writeJSON(cfg, m); err != nil {
@@ -477,11 +473,11 @@ func dockerTool() Tool {
 			return "", fmt.Errorf("no proxy set")
 		},
 		ApplyProxy: func(url string) (string, error) {
-			var m map[string]any
-			if err := readJSON(cfg, &m); err != nil {
-				m = map[string]any{}
+			m, err := readJSONMap(cfg)
+			if err != nil {
+				return "", fmt.Errorf("not touching %s: %v (fix or remove it first)", cfg, err)
 			}
-			m["proxies"] = map[string]any{"http-proxy": url, "https-proxy": url}
+			setDockerProxy(m, url)
 			if err := writeJSON(cfg, m); err != nil {
 				if os.IsPermission(err) {
 					return "", fmt.Errorf("permission denied writing %s — "+elevationHint()+" and restart docker", cfg)
@@ -508,6 +504,18 @@ func dockerTool() Tool {
 			return "wrote " + cfg + dockerRestartNote(), nil
 		},
 	}
+}
+
+// setDockerProxy sets the two proxy keys miro manages while keeping the
+// others the user set (no-proxy, ftp-proxy, ...).
+func setDockerProxy(m map[string]any, url string) {
+	proxies, _ := m["proxies"].(map[string]any)
+	if proxies == nil {
+		proxies = map[string]any{}
+	}
+	proxies["http-proxy"] = url
+	proxies["https-proxy"] = url
+	m["proxies"] = proxies
 }
 
 // ---- composer (php) ----
@@ -545,9 +553,9 @@ func composerTool() Tool {
 			if _, err := sh("composer", "config", "-g", "repo.packagist", "composer", url); err == nil {
 				return "composer config -g repo.packagist composer " + url, nil
 			}
-			var m map[string]any
-			if err := readJSON(cfg, &m); err != nil {
-				m = map[string]any{}
+			m, err := readJSONMap(cfg)
+			if err != nil {
+				return "", fmt.Errorf("not touching %s: %v (fix or remove it first)", cfg, err)
 			}
 			repos, _ := m["repos"].(map[string]any)
 			if repos == nil {
@@ -837,9 +845,13 @@ func uvTomlSet(path, key, value string) error {
 	data = flattenUvGlobal(data)
 	var out []string
 	replaced := false
+	inTop := true // before the first section header
 	for _, line := range strings.Split(data, "\n") {
 		ls := strings.TrimSpace(line)
-		if !replaced && !strings.HasPrefix(ls, "[") {
+		if strings.HasPrefix(ls, "[") {
+			inTop = false
+		}
+		if !replaced && inTop {
 			if i := strings.Index(ls, "="); i >= 0 && strings.TrimSpace(ls[:i]) == key {
 				out = append(out, key+" = \""+value+"\"")
 				replaced = true
@@ -859,8 +871,10 @@ func uvTomlSet(path, key, value string) error {
 			}
 		}
 		if idx >= 0 {
+			// out is reassigned by the first append; keep the tail first
+			tail := append([]string{}, out[idx:]...)
 			out = append(out[:idx:idx], newline)
-			out = append(out, out[idx:]...)
+			out = append(out, tail...)
 		} else {
 			// drop trailing empty lines, append after the last key
 			for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
@@ -886,9 +900,13 @@ func uvTomlRemove(path, key string) (bool, error) {
 	flat := flattenUvGlobal(data)
 	var out []string
 	removed := false
+	inTop := true
 	for _, line := range strings.Split(flat, "\n") {
 		ls := strings.TrimSpace(line)
-		if !strings.HasPrefix(ls, "[") {
+		if strings.HasPrefix(ls, "[") {
+			inTop = false
+		}
+		if inTop {
 			if i := strings.Index(ls, "="); i >= 0 && strings.TrimSpace(ls[:i]) == key {
 				removed = true
 				continue

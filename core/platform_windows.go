@@ -48,6 +48,23 @@ func runCmd(name string, args ...string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
+// runCmdWithEnv is runCmd with an explicit environment (never used on
+// Windows, where there is no sudo, but shared code needs it to compile).
+func runCmdWithEnv(name string, env []string, args ...string) ([]byte, error) {
+	comspec := os.Getenv("ComSpec")
+	if comspec == "" {
+		comspec = "cmd.exe"
+	}
+	quoted := make([]string, 0, len(args)+2)
+	quoted = append(quoted, "/c", name)
+	for _, a := range args {
+		quoted = append(quoted, quoteWin(a))
+	}
+	cmd := exec.Command(comspec, quoted...)
+	cmd.Env = env
+	return cmd.CombinedOutput()
+}
+
 func quoteWin(s string) string {
 	if s == "" {
 		return `""`

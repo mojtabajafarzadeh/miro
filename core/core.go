@@ -71,6 +71,9 @@ type sudoIdentity struct {
 	home string
 	uid  int
 	gid  int
+	// xdg is the invoking user's XDG_CONFIG_HOME, when sudo preserved it
+	// ("" = not set or root's value, i.e. the user's ~/.config applies).
+	xdg string
 }
 
 // readPasswd returns the contents of /etc/passwd ("" on Windows or when
@@ -134,8 +137,39 @@ func homeFor(procHome string, sudo *sudoIdentity) string {
 // sh runs a command and returns combined output. Platform-specific launching
 // (Windows .cmd shims) lives in runCmd.
 func sh(name string, args ...string) (string, error) {
-	out, err := runCmd(name, args...)
+	out, err := runCmdEnv(sudoUser(), name, args...)
 	return strings.TrimSpace(string(out)), err
+}
+
+// runCmdEnv runs a command with the invoking sudo user's HOME and
+// XDG_CONFIG_HOME in its environment when under sudo, so tools like npm, pip
+// and go write the same files miro snapshots (runCmd alone inherits root's
+// HOME, whose value depends on the sudoers env settings).
+func runCmdEnv(u *sudoIdentity, name string, args ...string) ([]byte, error) {
+	if u == nil {
+		return runCmd(name, args...)
+	}
+	return runCmdWithEnv(name, sudoEnv(os.Environ(), u.home, u.xdg), args...)
+}
+
+// sudoEnv returns env with HOME (and XDG_CONFIG_HOME, when the invoking user
+// set one) replaced by the invoking user's values.
+func sudoEnv(env []string, homeDir, xdg string) []string {
+	out := make([]string, 0, len(env)+2)
+	for _, kv := range env {
+		// HOME and XDG_CONFIG_HOME always come from the invoking user:
+		// inherited values are root's (or unset, depending on sudoers) and
+		// would make tools write files miro does not snapshot.
+		if strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	out = append(out, "HOME="+homeDir)
+	if xdg != "" {
+		out = append(out, "XDG_CONFIG_HOME="+xdg)
+	}
+	return out
 }
 
 func ensureParent(p string) error {
@@ -279,6 +313,102 @@ func iniUnset(path, section, key string) (string, error) {
 
 // ---- minimal TOML section replace (cargo config.toml) ----
 
+// tomlHeader recognises a TOML table header line ([name] or [[name]]),
+// ignoring a trailing comment, and returns it trimmed.
+func tomlHeader(ls string) (string, bool) {
+	if !strings.HasPrefix(ls, "[") {
+		return "", false
+	}
+	if i := strings.Index(ls, "#"); i >= 0 {
+		ls = strings.TrimSpace(ls[:i])
+	}
+	if strings.HasSuffix(ls, "]") {
+		return ls, true
+	}
+	return "", false
+}
+
+// tomlSectionValue returns the value of key in the exact section header
+// (e.g. "[install]"), parsing quoted strings and dropping inline comments.
+func tomlSectionValue(data, header, key string) (string, bool) {
+	inSection := false
+	for _, line := range strings.Split(data, "\n") {
+		ls := strings.TrimSpace(line)
+		if h, ok := tomlHeader(ls); ok {
+			inSection = h == header
+			continue
+		}
+		if !inSection {
+			continue
+		}
+		if i := strings.Index(ls, "="); i >= 0 && strings.TrimSpace(ls[:i]) == key {
+			return tomlValue(ls[i+1:]), true
+		}
+	}
+	return "", false
+}
+
+// tomlValue parses the right-hand side of a TOML key = value line: basic and
+// literal strings are unquoted, anything else loses its trailing comment.
+func tomlValue(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	switch s[0] {
+	case '"':
+		for i := 1; i < len(s); i++ {
+			if s[i] == '\\' {
+				i++
+				continue
+			}
+			if s[i] == '"' {
+				if v, err := strconv.Unquote(s[:i+1]); err == nil {
+					return v
+				}
+				return s[1:i]
+			}
+		}
+		return ""
+	case '\'':
+		if i := strings.IndexByte(s[1:], '\''); i >= 0 {
+			return s[1 : 1+i]
+		}
+		return ""
+	}
+	if i := strings.IndexByte(s, '#'); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
+}
+
+// tomlSectionState reports whether header exists and whether its body has no
+// non-blank lines at all (comments count as content, so user comments are
+// never dropped by a cleanup that removes empty tables).
+func tomlSectionState(data, header string) (exists, blank bool) {
+	blank = true
+	in := false
+	for _, line := range strings.Split(data, "\n") {
+		ls := strings.TrimSpace(line)
+		if h, ok := tomlHeader(ls); ok {
+			if in {
+				break
+			}
+			if h == header {
+				in, exists = true, true
+			}
+			continue
+		}
+		if in && ls != "" {
+			blank = false
+		}
+	}
+	if !exists {
+		return false, false
+	}
+	return true, blank
+}
+
 // replaceTomlSections replaces the section bodies keyed by exact section header
 // (e.g. "[source.crates-io]") with new content; returns the combined file.
 func replaceTomlSections(data string, replace map[string]string) string {
@@ -346,8 +476,8 @@ func setTomlKeyInSection(data, header, key, value string) string {
 	done := false
 	for _, line := range strings.Split(data, "\n") {
 		ls := strings.TrimSpace(line)
-		if strings.HasPrefix(ls, "[") && strings.HasSuffix(ls, "]") {
-			if ls == header {
+		if h, ok := tomlHeader(ls); ok {
+			if h == header {
 				inSection = true
 			} else if inSection && !done {
 				out = append(out, key+" = "+value)
@@ -393,8 +523,8 @@ func removeTomlKey(data, header, key string) string {
 	inSection := false
 	for _, line := range strings.Split(data, "\n") {
 		ls := strings.TrimSpace(line)
-		if strings.HasPrefix(ls, "[") && strings.HasSuffix(ls, "]") {
-			inSection = ls == header
+		if h, ok := tomlHeader(ls); ok {
+			inSection = h == header
 		}
 		if inSection {
 			if i := strings.Index(ls, "="); i >= 0 && strings.TrimSpace(ls[:i]) == key {
@@ -438,6 +568,22 @@ func readJSON(path string, v any) error {
 		return err
 	}
 	return json.Unmarshal([]byte(data), v)
+}
+
+// readJSONMap reads a JSON object from path. A missing file yields an empty
+// map; an unreadable or invalid file is an error, so callers never silently
+// replace existing content with {}.
+func readJSONMap(path string) (map[string]any, error) {
+	m := map[string]any{}
+	if err := readJSON(path, &m); err != nil {
+		if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	if m == nil { // a file containing "null"
+		m = map[string]any{}
+	}
+	return m, nil
 }
 
 func writeJSON(path string, v any) error {

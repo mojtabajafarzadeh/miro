@@ -242,6 +242,13 @@ func Ping(mirrorURL string) (time.Duration, error) {
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 		resp.Body.Close()
+		// A reachable-but-broken mirror (403/404/503) must not win "fastest":
+		// the server answered, but it cannot serve packages. Try the next
+		// method once (HEAD may be refused where GET works), then fail.
+		if resp.StatusCode >= 400 {
+			lastErr = fmt.Errorf("%s: HTTP %d", mirrorURL, resp.StatusCode)
+			continue
+		}
 		return time.Since(start), nil
 	}
 	return 0, lastErr

@@ -22,6 +22,18 @@ $Tmp = Join-Path $env:TEMP "miro-install.exe"
 Write-Host "Downloading miro $Version ($Asset)..."
 Invoke-WebRequest -Uri $Url -OutFile $Tmp
 
+# Verify the binary against the release's sha256sums.txt before installing it.
+$SumsUrl = "https://github.com/$Repo/releases/download/$Version/sha256sums.txt"
+$Sums = (Invoke-WebRequest -Uri $SumsUrl -UseBasicParsing).Content
+$Expected = ($Sums -split "`n" |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ -match "\s\*?$([regex]::Escape($Asset))$" } |
+    ForEach-Object { ($_ -split "\s+")[0] } |
+    Select-Object -First 1)
+if (-not $Expected) { throw "no checksum for $Asset in sha256sums.txt" }
+$Actual = (Get-FileHash -Algorithm SHA256 -Path $Tmp).Hash
+if ($Actual -ne $Expected.ToUpper()) { throw "checksum mismatch for $Asset (expected $Expected, got $Actual)" }
+
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 Move-Item -Force $Tmp (Join-Path $Dest "miro.exe")
 

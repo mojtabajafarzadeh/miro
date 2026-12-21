@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -44,8 +45,10 @@ func aptTool() Tool {
 			aptProxyFile,
 			aptOrigFile("/etc/apt/sources.list.d/ubuntu.sources"),
 			aptOrigFile("/etc/apt/sources.list.d/debian.sources"),
+			aptOrigFile("/etc/apt/sources.list"),
 			aptAbsentFile("/etc/apt/sources.list.d/ubuntu.sources"),
 			aptAbsentFile("/etc/apt/sources.list.d/debian.sources"),
+			aptAbsentFile("/etc/apt/sources.list"),
 		},
 		Current: func() (string, error) {
 			host := defaultMirrorHost()
@@ -65,6 +68,8 @@ func aptTool() Tool {
 				if !strings.Contains(base, "/debian") {
 					base += "/debian"
 				}
+			} else {
+				base = aptArchBase(base)
 			}
 			secURL := aptSecurityMirror(base, id)
 			components := "main restricted universe multiverse"
@@ -114,13 +119,26 @@ func aptTool() Tool {
 				}
 				return "", err
 			}
-			return "wrote " + target + "\n" + strings.TrimSpace(content), nil
+			// Old releases keep their repos in the one-line
+			// /etc/apt/sources.list; leaving it active keeps the previous
+			// mirror in use (and apt warns about duplicate configuration).
+			disabled, err := aptDisableOldSources(codename)
+			if err != nil {
+				_, _ = aptRestoreOriginal(target) // undo the write above
+				return "", err
+			}
+			msg := "wrote " + target + "\n" + strings.TrimSpace(content)
+			if disabled {
+				msg += "\ncommented out the distro entries in /etc/apt/sources.list"
+			}
+			return msg, nil
 		},
 		Unset: func() (string, error) {
 			changed := []string{}
 			for _, target := range []string{
 				"/etc/apt/sources.list.d/ubuntu.sources",
 				"/etc/apt/sources.list.d/debian.sources",
+				"/etc/apt/sources.list",
 			} {
 				msg, err := aptRestoreOriginal(target)
 				if err != nil {
@@ -360,6 +378,114 @@ func aptDefaultSignedBy(id string) string {
 	return "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 }
 
+// aptArchBase maps a mirror's Ubuntu base to the path this architecture is
+// served from: non-x86 machines (arm64, armhf, ...) are on ubuntu-ports.
+func aptArchBase(base string) string {
+	switch runtime.GOARCH {
+	case "amd64", "386", "i386":
+		return base
+	}
+	if strings.HasSuffix(base, "/ubuntu") {
+		return base + "-ports"
+	}
+	if i := strings.Index(base, "/ubuntu/"); i >= 0 {
+		return base[:i] + "/ubuntu-ports/" + base[i+len("/ubuntu/"):]
+	}
+	return base
+}
+
+// commentDistroEntries comments out the active deb/deb-src lines of a
+// one-line sources.list that belong to the distro (a suite equal to the
+// codename or starting with "<codename>-" or "<codename>/"). Third-party
+// entries use their own suites and are left alone.
+func commentDistroEntries(data, codename string) (string, bool) {
+	if codename == "" {
+		return data, false
+	}
+	lines := strings.Split(data, "\n")
+	changed := false
+	for i, line := range lines {
+		f := strings.Fields(line)
+		if len(f) < 3 || (f[0] != "deb" && f[0] != "deb-src") {
+			continue
+		}
+		j := 2 // after type and URI
+		if len(f) > j && strings.HasPrefix(f[j], "[") {
+			for j < len(f) && !strings.HasSuffix(f[j], "]") {
+				j++
+			}
+			j++
+		}
+		for ; j < len(f); j++ {
+			if f[j] == codename || strings.HasPrefix(f[j], codename+"-") || strings.HasPrefix(f[j], codename+"/") {
+				lines[i] = "# " + line
+				changed = true
+				break
+			}
+		}
+	}
+	return strings.Join(lines, "\n"), changed
+}
+
+// aptDisableOldSources comments out the distro entries of
+// /etc/apt/sources.list (archiving the file for unset first). It reports
+// whether the file was changed.
+func aptDisableOldSources(codename string) (bool, error) {
+	const f = "/etc/apt/sources.list"
+	data, err := os.ReadFile(f)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		if os.IsPermission(err) {
+			return false, fmt.Errorf("permission denied reading %s — "+elevationHint(), f)
+		}
+		return false, err
+	}
+	if aptManaged(string(data)) {
+		return false, nil
+	}
+	out, changed := commentDistroEntries(string(data), codename)
+	if !changed {
+		return false, nil
+	}
+	if err := aptArchiveOriginal(f); err != nil {
+		return false, err
+	}
+	if err := writeFile(f, aptMarkerLine+"\n"+out); err != nil {
+		if os.IsPermission(err) {
+			return false, fmt.Errorf("permission denied writing %s — "+elevationHint(), f)
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// knownMirrorHosts maps substrings of a mirror URI to the displayed mirror
+// root, most specific first: the first match wins, so the order is part of
+// the result (a map would make it random).
+var knownMirrorHosts = []struct{ pat, label string }{
+	{"mirrors.aliyun.com/ubuntu", "https://mirrors.aliyun.com/ubuntu/"},
+	{"mirrors.ustc.edu.cn/ubuntu", "https://mirrors.ustc.edu.cn/ubuntu/"},
+	{"mirrors.tuna.tsinghua.edu.cn/ubuntu", "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/"},
+	{"mirrors.aliyun.com", "https://mirrors.aliyun.com"},
+	{"mirrors.ustc.edu.cn", "https://mirrors.ustc.edu.cn"},
+	{"mirrors.tuna.tsinghua.edu.cn", "https://mirrors.tuna.tsinghua.edu.cn"},
+	{"mirrors.cloud.tencent.com", "https://mirrors.cloud.tencent.com"},
+	{"repo.huaweicloud.com", "https://repo.huaweicloud.com"},
+}
+
+// knownMirrorLabel returns the display label for a known mirror URI ("" when
+// unknown).
+func knownMirrorLabel(uri string) string {
+	for _, k := range knownMirrorHosts {
+		if strings.Contains(uri, k.pat) {
+			return k.label
+		}
+	}
+	return ""
+}
+
 // aptSecurityMirror returns the security base for the given main mirror.
 func aptSecurityMirror(base, id string) string {
 	for _, m := range aptSecurityOverrides {
@@ -411,16 +537,6 @@ func defaultMirrorHost() string {
 			return u
 		}
 	}
-	known := map[string]string{
-		"mirrors.aliyun.com":                  "https://mirrors.aliyun.com",
-		"mirrors.ustc.edu.cn":                 "https://mirrors.ustc.edu.cn",
-		"mirrors.tuna.tsinghua.edu.cn":        "https://mirrors.tuna.tsinghua.edu.cn",
-		"mirrors.cloud.tencent.com":           "https://mirrors.cloud.tencent.com",
-		"repo.huaweicloud.com":                "https://repo.huaweicloud.com",
-		"mirrors.aliyun.com/ubuntu":           "https://mirrors.aliyun.com/ubuntu/",
-		"mirrors.ustc.edu.cn/ubuntu":          "https://mirrors.ustc.edu.cn/ubuntu/",
-		"mirrors.tuna.tsinghua.edu.cn/ubuntu": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/",
-	}
 	paths := []string{"/etc/apt/sources.list"}
 	entries, err := os.ReadDir("/etc/apt/sources.list.d")
 	if err == nil {
@@ -442,10 +558,8 @@ func defaultMirrorHost() string {
 			}
 			parts := strings.Fields(line)
 			if len(parts) >= 2 {
-				for pat, label := range known {
-					if strings.Contains(parts[1], pat) {
-						return label
-					}
+				if label := knownMirrorLabel(parts[1]); label != "" {
+					return label
 				}
 				return parts[1]
 			}
