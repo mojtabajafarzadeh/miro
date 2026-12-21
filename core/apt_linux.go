@@ -4,11 +4,14 @@ package core
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // aptTool is Linux-only: Windows and macOS have no apt/dpkg, so this file is
@@ -65,7 +68,7 @@ func aptTool() Tool {
 				return "", fmt.Errorf("could not read VERSION_CODENAME from /etc/os-release")
 			}
 			base := aptMainBase(url, id)
-			secURL := aptSecurityMirror(base, id)
+			secURL := aptSecurityMirrorFor(base, id, codename, runtime.GOARCH, aptReleaseHasArch)
 			components := "main restricted universe multiverse"
 			if id == "debian" {
 				components = "main contrib non-free non-free-firmware"
@@ -587,11 +590,67 @@ func knownMirrorLabel(uri string) string {
 	return ""
 }
 
+// aptReleaseHasArch reports whether base serves a Release for
+// <codename>-security that lists arch in Architectures. It follows redirects
+// and treats any HTTP status >= 400 as failure.
+func aptReleaseHasArch(base, codename, arch string) bool {
+	if codename == "" || arch == "" {
+		return false
+	}
+	endpoint := urlTrimSlash(base) + "/dists/" + codename + "-security/Release"
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(endpoint)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "Architectures:") {
+			continue
+		}
+		for _, a := range strings.Fields(strings.TrimPrefix(line, "Architectures:")) {
+			if a == arch {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
 // aptSecurityMirror returns the security base for the given main mirror.
 func aptSecurityMirror(base, id string) string {
+	return aptSecurityMirrorFor(base, id, "", runtime.GOARCH, nil)
+}
+
+// aptSecurityMirrorFor is aptSecurityMirror with the codename, architecture
+// and Release probe injected. Overrides match only the exact base or a path
+// below it (base + "/"), so ubuntu-ports no longer gets the ubuntu override
+// by prefix. For a ports base both candidate security paths are probed and
+// the first whose Release lists arch is used.
+func aptSecurityMirrorFor(base, id, codename, arch string, releaseHasArch func(base, codename, arch string) bool) string {
+	base = urlTrimSlash(base)
 	for _, m := range aptSecurityOverrides {
-		if strings.HasPrefix(base, m.main) {
-			return urlTrimSlash(m.sec)
+		main := urlTrimSlash(m.main)
+		sec := urlTrimSlash(m.sec)
+		if base == main || strings.HasPrefix(base, main+"/") {
+			return sec
+		}
+		if base == main+"-ports" && arch != "" {
+			for _, candidate := range []string{base + "-security", sec} {
+				if releaseHasArch != nil && releaseHasArch(candidate, codename, arch) {
+					return candidate
+				}
+			}
+			return sec
 		}
 	}
 	if strings.Contains(base, "archive.ubuntu.com") || strings.Contains(base, "security.ubuntu.com") {

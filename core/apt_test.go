@@ -80,6 +80,128 @@ func TestAptSecurityMirror(t *testing.T) {
 	}
 }
 
+func TestAptSecurityMirrorOverrideMatching(t *testing.T) {
+	liaraMain := "https://linux-mirror.liara.ir/repository/ubuntu"
+	liaraSec := "https://linux-mirror.liara.ir/repository/ubuntu-security"
+	shatelMain := "http://mirror.shatel.ir/ubuntu"
+	shatelSec := "http://mirror.shatel.ir/ubuntu-security"
+
+	for _, tc := range []struct{ main, sec string }{
+		{liaraMain, liaraSec},
+		{shatelMain, shatelSec},
+	} {
+		called := 0
+		probe := func(string, string, string) bool { called++; return false }
+		// Exact base and paths below it (base + "/") match the override.
+		if got := aptSecurityMirrorFor(tc.main, "ubuntu", "noble", "amd64", probe); got != tc.sec {
+			t.Fatalf("exact %s = %q, want %q", tc.main, got, tc.sec)
+		}
+		if got := aptSecurityMirrorFor(tc.main+"/extra", "ubuntu", "noble", "amd64", probe); got != tc.sec {
+			t.Fatalf("subpath %s = %q, want %q", tc.main, got, tc.sec)
+		}
+		if called != 0 {
+			t.Fatalf("plain/base-path override must not probe, called %d times", called)
+		}
+		// A prefix such as ubuntu-other is not the override base.
+		if got := aptSecurityMirrorFor(tc.main+"-other", "ubuntu", "noble", "amd64", probe); got != tc.main+"-other" {
+			t.Fatalf("sibling prefix %s = %q", tc.main, got)
+		}
+	}
+}
+
+func TestAptSecurityMirrorPortsProbe(t *testing.T) {
+	liaraMain := "https://linux-mirror.liara.ir/repository/ubuntu"
+	liaraSec := "https://linux-mirror.liara.ir/repository/ubuntu-security"
+	shatelMain := "http://mirror.shatel.ir/ubuntu"
+	shatelSec := "http://mirror.shatel.ir/ubuntu-security"
+
+	for _, tc := range []struct{ main, sec string }{
+		{liaraMain, liaraSec},
+		{shatelMain, shatelSec},
+	} {
+		ports := tc.main + "-ports"
+		arm64Candidate := ports + "-security"
+		var calls []string
+		probe := func(base, codename, arch string) bool {
+			calls = append(calls, base)
+			if codename != "noble" || arch != "arm64" {
+				t.Fatalf("probe arguments = %q %q", codename, arch)
+			}
+			return false
+		}
+		// Neither candidate lists arm64: keep the previous security base.
+		if got := aptSecurityMirrorFor(ports, "ubuntu", "noble", "arm64", probe); got != tc.sec {
+			t.Fatalf("ports fallback = %q, want %q", got, tc.sec)
+		}
+		if len(calls) != 2 || calls[0] != arm64Candidate || calls[1] != tc.sec {
+			t.Fatalf("probe candidates = %v", calls)
+		}
+
+		// The ports-specific path lists arm64: use it.
+		if got := aptSecurityMirrorFor(ports, "ubuntu", "noble", "arm64", func(base, _, _ string) bool {
+			return base == arm64Candidate
+		}); got != arm64Candidate {
+			t.Fatalf("ports-specific candidate = %q, want %q", got, arm64Candidate)
+		}
+
+		// Only the legacy security path lists arm64: use it.
+		if got := aptSecurityMirrorFor(ports, "ubuntu", "noble", "arm64", func(base, _, _ string) bool {
+			return base == tc.sec
+		}); got != tc.sec {
+			t.Fatalf("legacy security candidate = %q, want %q", got, tc.sec)
+		}
+
+		// amd64 uses the exact main override and does not probe.
+		probed := false
+		if got := aptSecurityMirrorFor(tc.main, "ubuntu", "noble", "amd64", func(string, string, string) bool {
+			probed = true
+			return true
+		}); got != tc.sec || probed {
+			t.Fatalf("amd64 base = %q, probed=%v", got, probed)
+		}
+	}
+}
+
+func TestAptReleaseHasArch(t *testing.T) {
+	seen := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case seen <- r.URL.Path:
+		default:
+		}
+		if strings.Contains(r.URL.Path, "missing") {
+			w.WriteHeader(404)
+			return
+		}
+		if strings.Contains(r.URL.Path, "other") {
+			w.Write([]byte("Architectures: amd64 i386\n"))
+			return
+		}
+		w.Write([]byte("Origin: Ubuntu\nArchitectures: amd64 arm64\nComponents: main\n"))
+	}))
+	defer srv.Close()
+	if !aptReleaseHasArch(srv.URL+"/ubuntu", "noble", "arm64") {
+		t.Fatal("Release listing arm64 should be healthy")
+	}
+	select {
+	case got := <-seen:
+		if got != "/ubuntu/dists/noble-security/Release" {
+			t.Fatalf("Release path = %q", got)
+		}
+	default:
+		t.Fatal("no Release request")
+	}
+	if aptReleaseHasArch(srv.URL+"/ubuntu", "noble", "riscv64") {
+		t.Fatal("missing architecture must be false")
+	}
+	if aptReleaseHasArch(srv.URL+"/other", "noble", "arm64") {
+		t.Fatal("Release without arm64 must be false")
+	}
+	if aptReleaseHasArch(srv.URL+"/missing", "noble", "arm64") {
+		t.Fatal("HTTP 404 Release must be false")
+	}
+}
+
 func TestDeb822FirstURI(t *testing.T) {
 	data := "Types: deb\nURIs: https://mirror.arvancloud.ir/ubuntu/\nSuites: noble\n"
 	if got := deb822FirstURI(data); got != "https://mirror.arvancloud.ir/ubuntu/" {

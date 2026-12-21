@@ -135,7 +135,10 @@ each rollback, so a rollback is itself undoable.
   when miro created it from scratch). Files miro did not write are left alone.
   On old releases, apply also disables only the Ubuntu/Debian entries in
   `/etc/apt/sources.list` (not third-party repositories such as Docker or
-  PostgreSQL) and unset restores the file byte-for-byte.
+  PostgreSQL) and unset restores the file byte-for-byte. For the Liara and
+  Shatel overrides on a ports base (arm64 and other non-x86 machines), miro
+  probes the Release file on both candidate security paths and uses the one
+  whose `Architectures` lists the current architecture.
 - The deb822 stanzas miro writes keep `Signed-By`: the value from the original
   sources file, or the distro archive keyring
   (`/usr/share/keyrings/ubuntu-archive-keyring.gpg` /
