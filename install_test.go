@@ -192,4 +192,3 @@ func TestInstallChecksumVerification(t *testing.T) {
 		t.Fatalf("HTTP 500 must fail: %v\n%s", err, errOut)
 	}
 }
-
