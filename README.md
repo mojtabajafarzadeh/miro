@@ -14,8 +14,10 @@ Go `/golang.org/x/text/@v/list` (before `,direct`/`|direct`), Docker `/v2/`
 (200 or 401 is healthy), Cargo `/config.json` (200 only counts when it is
 valid JSON with a `dl` field), PyPI/uv `/pip/`, npm/npx/bun `/is-number`,
 Composer `/packages.json`, apt `/dists/<codename>/Release`, and conda-family
-`/noarch/repodata.json` under the mirror URL. A proxied ping requests the
-same probe path through the proxy.
+`/noarch/repodata.json` under the mirror URL. Conda-family probes require a
+GET whose first non-space byte is `{`, so an HTML page or a bodyless HEAD
+response is not healthy. A proxied ping requests the same probe path through
+the proxy.
 
 ## Install
 
