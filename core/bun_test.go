@@ -9,6 +9,7 @@ import (
 func bunConfigTool(t *testing.T) (Tool, string) {
 	t.Helper()
 	homeDir := t.TempDir()
+	t.Setenv("SUDO_USER", "")
 	t.Setenv("HOME", homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	tool := bunTool()
