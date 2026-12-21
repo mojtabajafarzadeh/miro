@@ -26,7 +26,9 @@ irm https://raw.githubusercontent.com/mojtabajafarzadeh/miro/main/install.ps1 | 
 This downloads the latest release binary for your OS/architecture and installs
 it (Linux/macOS: `~/.local/bin/miro`; Windows: `%LOCALAPPDATA%\Programs\miro\miro.exe`).
 Both installers verify the binary against the release's `sha256sums.txt`
-before installing it and abort on a mismatch.
+before installing it and abort on a mismatch or a missing checksum. Releases
+`v0.1.0` through `v0.1.7` predate `sha256sums.txt`; installing one of those
+prints a warning and continues, while later releases fail if it is missing.
 Overrides: `MIRO_INSTALL_DIR`, `MIRO_VERSION`. No sudo/admin needed.
 
 Alternative — build from source:

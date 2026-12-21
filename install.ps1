@@ -23,16 +23,34 @@ Write-Host "Downloading miro $Version ($Asset)..."
 Invoke-WebRequest -Uri $Url -OutFile $Tmp
 
 # Verify the binary against the release's sha256sums.txt before installing it.
+# Releases v0.1.0-v0.1.7 predate sha256sums.txt: a 404 for those versions is
+# warned about and skipped; every other failure still aborts the install.
 $SumsUrl = "https://github.com/$Repo/releases/download/$Version/sha256sums.txt"
-$Sums = (Invoke-WebRequest -Uri $SumsUrl -UseBasicParsing).Content
-$Expected = ($Sums -split "`n" |
-    ForEach-Object { $_.Trim() } |
-    Where-Object { $_ -match "\s\*?$([regex]::Escape($Asset))$" } |
-    ForEach-Object { ($_ -split "\s+")[0] } |
-    Select-Object -First 1)
-if (-not $Expected) { throw "no checksum for $Asset in sha256sums.txt" }
-$Actual = (Get-FileHash -Algorithm SHA256 -Path $Tmp).Hash
-if ($Actual -ne $Expected.ToUpper()) { throw "checksum mismatch for $Asset (expected $Expected, got $Actual)" }
+$SkipSums = $false
+try {
+    $Sums = (Invoke-WebRequest -Uri $SumsUrl -UseBasicParsing).Content
+} catch {
+    $StatusCode = $null
+    if ($_.Exception.Response) {
+        $StatusCode = [int]$_.Exception.Response.StatusCode
+    }
+    if ($StatusCode -eq 404 -and $Version -match '^v0\.1\.[0-7]$') {
+        Write-Warning "$Version has no sha256sums.txt; skipping checksum verification"
+        $SkipSums = $true
+    } else {
+        throw
+    }
+}
+if (-not $SkipSums) {
+    $Expected = ($Sums -split "`n" |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -match "\s\*?$([regex]::Escape($Asset))$" } |
+        ForEach-Object { ($_ -split "\s+")[0] } |
+        Select-Object -First 1)
+    if (-not $Expected) { throw "no checksum for $Asset in sha256sums.txt" }
+    $Actual = (Get-FileHash -Algorithm SHA256 -Path $Tmp).Hash
+    if ($Actual -ne $Expected.ToUpper()) { throw "checksum mismatch for $Asset (expected $Expected, got $Actual)" }
+}
 
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 Move-Item -Force $Tmp (Join-Path $Dest "miro.exe")
