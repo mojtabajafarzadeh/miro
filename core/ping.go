@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -68,6 +69,26 @@ func probeHealthy(tool string, status int) bool {
 	return status < 400
 }
 
+// probeBodyOK validates the response body where the status alone is not
+// enough: a cargo /config.json must be valid JSON with a dl field, not an HTML
+// page returned with 200.
+func probeBodyOK(tool string, body []byte) bool {
+	if tool != "cargo" {
+		return true
+	}
+	var cfg map[string]json.RawMessage
+	if json.Unmarshal(body, &cfg) != nil {
+		return false
+	}
+	_, ok := cfg["dl"]
+	return ok
+}
+
+// probeAccept combines the status and body rules for one probe response.
+func probeAccept(tool string, status int, body []byte) bool {
+	return probeHealthy(tool, status) && probeBodyOK(tool, body)
+}
+
 // toolProbeURL maps a mirror URL to the endpoint that proves the protocol
 // works, following the per-tool table (README: Mirror health checks).
 func toolProbeURL(tool, mirrorURL string) string {
@@ -92,6 +113,8 @@ func toolProbeURL(tool, mirrorURL string) string {
 		return strings.TrimRight(base, "/") + "/packages.json"
 	case "apt":
 		return aptProbeURL(base)
+	case "conda", "mamba", "micromamba":
+		return strings.TrimRight(base, "/") + "/noarch/repodata.json"
 	}
 	return mirrorURL
 }
@@ -100,8 +123,8 @@ func toolProbeURL(tool, mirrorURL string) string {
 // tool-specific probe URL, not the mirror's root.
 func probePinger(tool string) func(Mirror) (time.Duration, error) {
 	return func(m Mirror) (time.Duration, error) {
-		return pingURL(toolProbeURL(tool, m.URL), func(status int) bool {
-			return probeHealthy(tool, status)
+		return pingURL(toolProbeURL(tool, m.URL), func(status int, body []byte) bool {
+			return probeAccept(tool, status, body)
 		})
 	}
 }
@@ -204,7 +227,7 @@ func ActiveProxy(mirrorURL string) string {
 // proxyURL (an HTTP request sent via that proxy). The benchmark is the real
 // destination reachable through the proxy, not the proxy's own address.
 func PingViaProxy(proxyURL, targetURL string) (time.Duration, error) {
-	return pingViaProxyURL(proxyURL, targetURL, func(status int) bool {
+	return pingViaProxyURL(proxyURL, targetURL, func(status int, _ []byte) bool {
 		return status < 400
 	})
 }
@@ -213,12 +236,12 @@ func PingViaProxy(proxyURL, targetURL string) (time.Duration, error) {
 // URL and health rule, so a proxied ping measures the same endpoint as a
 // direct Tool.Ping.
 func PingViaProxyFor(toolName, proxyURL, mirrorURL string) (time.Duration, error) {
-	return pingViaProxyURL(proxyURL, toolProbeURL(toolName, mirrorURL), func(status int) bool {
-		return probeHealthy(toolName, status)
+	return pingViaProxyURL(proxyURL, toolProbeURL(toolName, mirrorURL), func(status int, body []byte) bool {
+		return probeAccept(toolName, status, body)
 	})
 }
 
-func pingViaProxyURL(proxyURL, targetURL string, healthy func(int) bool) (time.Duration, error) {
+func pingViaProxyURL(proxyURL, targetURL string, healthy func(int, []byte) bool) (time.Duration, error) {
 	pu, err := url.Parse(proxyURL)
 	if err != nil || pu.Host == "" {
 		return 0, fmt.Errorf("invalid proxy url")
@@ -241,9 +264,13 @@ func pingViaProxyURL(proxyURL, targetURL string, healthy func(int) bool) (time.D
 			lastErr = err
 			continue
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		resp.Body.Close()
-		if !healthy(resp.StatusCode) {
+		if rerr != nil {
+			lastErr = rerr
+			continue
+		}
+		if !healthy(resp.StatusCode, body) {
 			lastErr = fmt.Errorf("%s: HTTP %d", targetURL, resp.StatusCode)
 			continue
 		}
@@ -290,11 +317,11 @@ func PingDNS(server string) (time.Duration, error) {
 // request (GET fallback) to its URL. net/http honors HTTP(S)_PROXY, so this
 // also works behind a proxy. Returns the elapsed time.
 func Ping(mirrorURL string) (time.Duration, error) {
-	return pingURL(mirrorURL, func(status int) bool { return status < 400 })
+	return pingURL(mirrorURL, func(status int, _ []byte) bool { return status < 400 })
 }
 
-// pingURL measures one URL and accepts it when healthy(status) is true.
-func pingURL(mirrorURL string, healthy func(int) bool) (time.Duration, error) {
+// pingURL measures one URL and accepts it when healthy(status, body) is true.
+func pingURL(mirrorURL string, healthy func(int, []byte) bool) (time.Duration, error) {
 	if _, err := url.Parse(mirrorURL); err != nil {
 		return 0, fmt.Errorf("invalid url")
 	}
@@ -311,12 +338,16 @@ func pingURL(mirrorURL string, healthy func(int) bool) (time.Duration, error) {
 			lastErr = err
 			continue
 		}
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		resp.Body.Close()
+		if rerr != nil {
+			lastErr = rerr
+			continue
+		}
 		// A reachable-but-broken mirror (403/404/503) must not win "fastest":
 		// the server answered, but it cannot serve packages. Try the next
 		// method once (HEAD may be refused where GET works), then fail.
-		if !healthy(resp.StatusCode) {
+		if !healthy(resp.StatusCode, body) {
 			lastErr = fmt.Errorf("%s: HTTP %d", mirrorURL, resp.StatusCode)
 			continue
 		}

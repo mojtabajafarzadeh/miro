@@ -102,6 +102,7 @@ func TestToolProbeURLs(t *testing.T) {
 		path    string
 		status  int
 		mirror  func(string) string
+		body    string
 		wantErr bool
 	}{
 		{name: "pypi", tool: "pypi", path: "/pip/", status: 200},
@@ -110,8 +111,18 @@ func TestToolProbeURLs(t *testing.T) {
 		{name: "npx", tool: "npx", path: "/is-number", status: 200},
 		{name: "bun", tool: "bun", path: "/is-number", status: 200},
 		{name: "composer", tool: "composer", path: "/packages.json", status: 200},
-		{name: "cargo", tool: "cargo", path: "/config.json", status: 200,
-			mirror: func(u string) string { return "sparse+" + u }},
+		{name: "conda", tool: "conda", path: "/anaconda/pkgs/main/noarch/repodata.json", status: 200,
+			mirror: func(u string) string { return u + "/anaconda/pkgs/main" }},
+		{name: "mamba", tool: "mamba", path: "/anaconda/pkgs/main/noarch/repodata.json", status: 200,
+			mirror: func(u string) string { return u + "/anaconda/pkgs/main" }},
+		{name: "micromamba", tool: "micromamba", path: "/anaconda/pkgs/main/noarch/repodata.json", status: 200,
+			mirror: func(u string) string { return u + "/anaconda/pkgs/main" }},
+		{name: "cargo-json-dl", tool: "cargo", path: "/config.json", status: 200,
+			mirror: func(u string) string { return "sparse+" + u }, body: `{"dl":"https://example"}`},
+		{name: "cargo-html", tool: "cargo", path: "/config.json", status: 200,
+			mirror: func(u string) string { return u }, body: `<html>not json</html>`, wantErr: true},
+		{name: "cargo-json-no-dl", tool: "cargo", path: "/config.json", status: 200,
+			mirror: func(u string) string { return u }, body: `{"api":"https://example"}`, wantErr: true},
 		{name: "go-comma", tool: "go", path: "/golang.org/x/text/@v/list", status: 200,
 			mirror: func(u string) string { return u + ",direct" }},
 		{name: "go-pipe", tool: "go", path: "/golang.org/x/text/@v/list", status: 200,
@@ -130,6 +141,9 @@ func TestToolProbeURLs(t *testing.T) {
 				default:
 				}
 				w.WriteHeader(tc.status)
+				if tc.body != "" {
+					_, _ = w.Write([]byte(tc.body))
+				}
 			}))
 			defer srv.Close()
 			mirrorURL := srv.URL
@@ -156,12 +170,16 @@ func TestToolProbeURLs(t *testing.T) {
 // path and use the same health rule as the direct tool ping.
 func TestPingViaProxyUsesProbeURL(t *testing.T) {
 	for _, tc := range []struct {
-		tool   string
-		path   string
-		status int
+		tool    string
+		path    string
+		status  int
+		body    string
+		wantErr bool
 	}{
 		{tool: "npm", path: "/is-number", status: 200},
 		{tool: "docker", path: "/v2/", status: 401},
+		{tool: "cargo", path: "/config.json", status: 200, body: `{"dl":"https://example"}`},
+		{tool: "cargo", path: "/config.json", status: 200, body: `<html>not json</html>`, wantErr: true},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			seen := make(chan string, 4)
@@ -171,10 +189,14 @@ func TestPingViaProxyUsesProbeURL(t *testing.T) {
 				default:
 				}
 				w.WriteHeader(tc.status)
+				if tc.body != "" {
+					_, _ = w.Write([]byte(tc.body))
+				}
 			}))
 			defer proxy.Close()
-			if _, err := PingViaProxyFor(tc.tool, proxy.URL, "http://mirror.example"); err != nil {
-				t.Fatalf("ping via proxy failed: %v", err)
+			_, err := PingViaProxyFor(tc.tool, proxy.URL, "http://mirror.example")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ping via proxy err = %v, wantErr %v", err, tc.wantErr)
 			}
 			select {
 			case got := <-seen:

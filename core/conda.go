@@ -13,6 +13,7 @@ func condaFamilyTool(name, desc, cfg string) Tool {
 	return Tool{
 		Name: name,
 		Desc: desc,
+		Ping: probePinger(name),
 		Mirrors: []Mirror{
 			{Name: "Tsinghua TUNA", URL: "https://mirrors.tuna.tsinghua.edu.cn/anaconda/pkgs/main"},
 			{Name: "USTC", URL: "https://mirrors.ustc.edu.cn/anaconda/pkgs/main"},

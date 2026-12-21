@@ -11,10 +11,11 @@ change instantly.
 
 Pings check a working endpoint for each protocol instead of the mirror root:
 Go `/golang.org/x/text/@v/list` (before `,direct`/`|direct`), Docker `/v2/`
-(200 or 401 is healthy), Cargo `/config.json`, PyPI/uv `/pip/`, npm/npx/bun
-`/is-number`, Composer `/packages.json`, and apt `/dists/<codename>/Release`.
-A proxied ping requests the same probe path through the proxy. Conda-family
-tools keep their existing root-URL check.
+(200 or 401 is healthy), Cargo `/config.json` (200 only counts when it is
+valid JSON with a `dl` field), PyPI/uv `/pip/`, npm/npx/bun `/is-number`,
+Composer `/packages.json`, apt `/dists/<codename>/Release`, and conda-family
+`/noarch/repodata.json` under the mirror URL. A proxied ping requests the
+same probe path through the proxy.
 
 ## Install
 

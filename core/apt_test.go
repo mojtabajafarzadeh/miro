@@ -490,7 +490,7 @@ func TestAptProbeURL(t *testing.T) {
 	}))
 	defer srv.Close()
 	probe := aptProbeURLFor(srv.URL+"/ubuntu", "ubuntu", "noble", "arm64")
-	if _, err := pingURL(probe, func(status int) bool { return probeHealthy("apt", status) }); err != nil {
+	if _, err := pingURL(probe, func(status int, _ []byte) bool { return probeHealthy("apt", status) }); err != nil {
 		t.Fatalf("apt probe failed: %v", err)
 	}
 	select {
