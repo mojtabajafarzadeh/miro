@@ -252,6 +252,99 @@ func TestCommentDistroEntries(t *testing.T) {
 	}
 }
 
+func TestCommentDistroEntriesThirdParty(t *testing.T) {
+	in := "deb https://download.docker.com/linux/ubuntu jammy stable\n" +
+		"deb http://apt.postgresql.org/pub/repos/apt jammy-pgdg main\n" +
+		"deb http://archive.ubuntu.com/ubuntu jammy main\n" +
+		"deb [arch=amd64] http://security.ubuntu.com/ubuntu jammy-security main universe\n"
+	out, changed := commentDistroEntries(in, "jammy")
+	if !changed {
+		t.Fatal("expected the distro lines to change")
+	}
+	lines := strings.Split(out, "\n")
+	for i, want := range []string{
+		"deb https://download.docker.com/linux/ubuntu jammy stable",
+		"deb http://apt.postgresql.org/pub/repos/apt jammy-pgdg main",
+		"# deb http://archive.ubuntu.com/ubuntu jammy main",
+		"# deb [arch=amd64] http://security.ubuntu.com/ubuntu jammy-security main universe",
+	} {
+		if lines[i] != want {
+			t.Fatalf("line %d = %q, want %q", i, lines[i], want)
+		}
+	}
+
+	cases := []struct {
+		line     string
+		codename string
+		want     bool
+	}{
+		{"deb http://archive.ubuntu.com/ubuntu jammy main", "jammy", true},
+		{"deb http://archive.ubuntu.com/ubuntu/jammy main", "jammy", false},
+		{"deb http://archive.ubuntu.com/ubuntu/ jammy main", "jammy", true},
+		{"deb HTTP://ARCHIVE.UBUNTU.COM/UBUNTU/ jammy main", "jammy", true},
+		{"deb http://archive.ubuntu.com/ubuntu JAMMY main", "jammy", false}, // suite is case-sensitive
+		{"deb http://archive.ubuntu.com/ubuntu-ports jammy main restricted universe multiverse", "jammy", true},
+		{"deb http://archive.ubuntu.com/ubuntu jammy/updates main", "jammy", true},
+		{"deb http://archive.ubuntu.com/ubuntu jammy-proposed main", "jammy", true},
+		{"deb http://archive.ubuntu.com/ubuntu jammy-other main", "jammy", false},
+		{"deb http://archive.ubuntu.com/ubuntu jammy custom", "jammy", false},
+		{"deb http://archive.ubuntu.com/ubuntu jammy main custom", "jammy", false},
+		{"deb http://deb.debian.org/debian bookworm main contrib non-free non-free-firmware", "bookworm", true},
+		{"deb http://deb.debian.org/debian bookworm main non-free-firmware", "bookworm", true},
+		{"deb http://deb.debian.org/debian bookworm main universe", "bookworm", false},
+		{"deb http://deb.debian.org/debian-security bookworm-security main", "bookworm", true},
+		{"deb http://example.com/ubuntu jammy main", "jammy", true},
+		{"deb http://example.com/ubuntu-foo jammy main", "jammy", false},
+		{"deb-src http://archive.ubuntu.com/ubuntu jammy main", "jammy", true},
+		{"deb http://archive.ubuntu.com/ubuntu jammy", "jammy", false},
+	}
+	for _, tc := range cases {
+		_, got := commentDistroEntries(tc.line, tc.codename)
+		if got != tc.want {
+			t.Errorf("commentDistroEntries(%q, %q) = %v, want %v", tc.line, tc.codename, got, tc.want)
+		}
+	}
+}
+
+func TestAptDisableOldSourcesRoundTrip(t *testing.T) {
+	oldDir, oldList := aptOrigDir, aptSourcesList
+	aptOrigDir = t.TempDir()
+	aptSourcesList = filepath.Join(t.TempDir(), "sources.list")
+	defer func() { aptOrigDir, aptSourcesList = oldDir, oldList }()
+
+	original := "deb https://download.docker.com/linux/ubuntu jammy stable\n" +
+		"deb http://apt.postgresql.org/pub/repos/apt jammy-pgdg main\n" +
+		"deb http://archive.ubuntu.com/ubuntu jammy main\n" +
+		"deb [arch=amd64] http://security.ubuntu.com/ubuntu jammy-security main universe\n"
+	if err := os.WriteFile(aptSourcesList, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := aptDisableOldSources("jammy")
+	if err != nil || !changed {
+		t.Fatalf("disable: %v, changed=%v", err, changed)
+	}
+	data, err := os.ReadFile(aptSourcesList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := aptMarkerLine + "\n" +
+		"deb https://download.docker.com/linux/ubuntu jammy stable\n" +
+		"deb http://apt.postgresql.org/pub/repos/apt jammy-pgdg main\n" +
+		"# deb http://archive.ubuntu.com/ubuntu jammy main\n" +
+		"# deb [arch=amd64] http://security.ubuntu.com/ubuntu jammy-security main universe\n"
+	if string(data) != want {
+		t.Fatalf("disabled file:\n%s\nwant:\n%s", data, want)
+	}
+	msg, err := aptRestoreOriginal(aptSourcesList)
+	if err != nil || msg == "" {
+		t.Fatalf("restore: %q, %v", msg, err)
+	}
+	got, _ := os.ReadFile(aptSourcesList)
+	if string(got) != original {
+		t.Fatalf("restored file is not byte-for-byte the original:\n%q", got)
+	}
+}
+
 func TestAptArchBase(t *testing.T) {
 	base := "https://mirror.example/ubuntu"
 	got := aptArchBase(base)

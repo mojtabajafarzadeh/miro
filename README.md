@@ -126,6 +126,9 @@ each rollback, so a rollback is itself undoable.
   miro found: the first apply archives a copy under `/etc/apt/miro-orig/`
   (included in miro's snapshots), and `u` puts it back (or removes the file
   when miro created it from scratch). Files miro did not write are left alone.
+  On old releases, apply also disables only the Ubuntu/Debian entries in
+  `/etc/apt/sources.list` (not third-party repositories such as Docker or
+  PostgreSQL) and unset restores the file byte-for-byte.
 - The deb822 stanzas miro writes keep `Signed-By`: the value from the original
   sources file, or the distro archive keyring
   (`/usr/share/keyrings/ubuntu-archive-keyring.gpg` /
