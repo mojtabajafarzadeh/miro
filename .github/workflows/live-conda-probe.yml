@@ -32,9 +32,20 @@ jobs:
           	urls := []string{
           		"https://mirrors.tuna.tsinghua.edu.cn/anaconda/pkgs/main/noarch/repodata.json",
           		"https://mirrors.ustc.edu.cn/anaconda/pkgs/main/noarch/repodata.json",
+          		"https://mirrors.ustc.edu.cn/anaconda/pkgs/main/linux-64/repodata.json",
+          		"https://mirrors.ustc.edu.cn/anaconda/pkgs/main/repodata.json",
+          		"https://mirrors.ustc.edu.cn/anaconda/pkgs/main/noarch/repodata.json.bz2",
           		"https://mirrors.aliyun.com/anaconda/pkgs/main/noarch/repodata.json",
+          		"https://mirrors.aliyun.com/anaconda/pkgs/main/linux-64/repodata.json",
+          		"https://mirrors.aliyun.com/anaconda/pkgs/main/repodata.json",
           		"https://mirrors.cloud.tencent.com/anaconda/pkgs/main/noarch/repodata.json",
+          		"https://mirrors.cloud.tencent.com/anaconda/pkgs/main/linux-64/repodata.json",
+          		"https://mirrors.cloud.tencent.com/anaconda/pkgs/main/repodata.json",
           		"https://repo.huaweicloud.com/anaconda/pkgs/main/noarch/repodata.json",
+          		"https://repo.huaweicloud.com/repository/anaconda/pkgs/main/noarch/repodata.json",
+          		"https://mirrors.huaweicloud.com/anaconda/pkgs/main/noarch/repodata.json",
+          		"https://repo.huaweicloud.com/anaconda/pkgs/main/linux-64/repodata.json",
+          		"https://repo.huaweicloud.com/anaconda/pkgs/main/repodata.json",
           	}
           	client := &http.Client{Timeout: 30 * time.Second}
           	for _, u := range urls {
