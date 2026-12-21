@@ -121,6 +121,12 @@ each rollback, so a rollback is itself undoable.
   miro found: the first apply archives a copy under `/etc/apt/miro-orig/`
   (included in miro's snapshots), and `u` puts it back (or removes the file
   when miro created it from scratch). Files miro did not write are left alone.
+- The deb822 stanzas miro writes keep `Signed-By`: the value from the original
+  sources file, or the distro archive keyring
+  (`/usr/share/keyrings/ubuntu-archive-keyring.gpg` /
+  `debian-archive-keyring.gpg`) when there is none. Without it `apt update`
+  prints `N: Missing Signed-By in the sources.list(5) entry for '...'` and
+  falls back to every key in `trusted.gpg.d`.
 - `npx` shares npm's registry, so setting npm covers both.
 - `dns` sets the system resolver and uses whatever manages DNS on the
   machine, detected in this order:

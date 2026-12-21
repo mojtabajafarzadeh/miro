@@ -10,12 +10,13 @@ import (
 )
 
 func TestAptDeb822(t *testing.T) {
-	out := aptDeb822("https://mirrors.aliyun.com/ubuntu", "noble noble-updates noble-security noble-backports", "main restricted universe multiverse")
+	out := aptDeb822("https://mirrors.aliyun.com/ubuntu", "noble noble-updates noble-security noble-backports", "main restricted universe multiverse", "/usr/share/keyrings/ubuntu-archive-keyring.gpg")
 	for _, want := range []string{
 		"Types: deb",
 		"URIs: https://mirrors.aliyun.com/ubuntu",
 		"Suites: noble noble-updates noble-security noble-backports",
 		"Components: main restricted universe multiverse",
+		"Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg",
 		"Enabled: yes",
 	} {
 		if !strings.Contains(out, want) {
@@ -24,6 +25,32 @@ func TestAptDeb822(t *testing.T) {
 	}
 	if strings.Contains(out, "deb-src") {
 		t.Fatal("deb822 must not include deb-src (mirrors often omit it)")
+	}
+	// Empty Signed-By is omitted entirely (not written as an empty field).
+	if out := aptDeb822("https://x/ubuntu", "noble", "main", ""); strings.Contains(out, "Signed-By") {
+		t.Fatalf("empty Signed-By should be omitted:\n%s", out)
+	}
+}
+
+// TestAptSignedBy covers keeping the original entries' keyring, which is what
+// silences apt's "N: Missing Signed-By in the sources.list(5) entry" notice
+// after miro rewrites the sources file.
+func TestAptSignedBy(t *testing.T) {
+	orig := "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: noble\nComponents: main\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n"
+	if got := deb822SignedBy(orig); got != "/usr/share/keyrings/ubuntu-archive-keyring.gpg" {
+		t.Fatalf("deb822SignedBy = %q", got)
+	}
+	if got := deb822SignedBy("Types: deb\nURIs: http://x/\n"); got != "" {
+		t.Fatalf("missing Signed-By should be empty, got %q", got)
+	}
+	// embedded keys span lines: only the first line is returned, which apt
+	// treats as a key beginning; miro never rewrites that case into one line
+	// (it copies the value verbatim, first line only)
+	if got := aptDefaultSignedBy("ubuntu"); got != "/usr/share/keyrings/ubuntu-archive-keyring.gpg" {
+		t.Fatalf("ubuntu default = %q", got)
+	}
+	if got := aptDefaultSignedBy("debian"); got != "/usr/share/keyrings/debian-archive-keyring.gpg" {
+		t.Fatalf("debian default = %q", got)
 	}
 }
 
@@ -91,7 +118,7 @@ func TestAptUnsetRestoresOriginal(t *testing.T) {
 	if err := aptArchiveOriginal(target); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeFile(target, aptMarkerLine+"\n"+aptDeb822("https://mirrors.aliyun.com/ubuntu", "noble", "main")); err != nil {
+	if err := writeFile(target, aptMarkerLine+"\n"+aptDeb822("https://mirrors.aliyun.com/ubuntu", "noble", "main", "")); err != nil {
 		t.Fatal(err)
 	}
 	// second apply must not overwrite the archive with miro's own output
@@ -124,7 +151,7 @@ func TestAptUnsetRestoresOriginal(t *testing.T) {
 	if err := aptArchiveOriginal(absentTarget); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeFile(absentTarget, aptMarkerLine+"\n"+aptDeb822("https://mirrors.aliyun.com/debian", "bookworm", "main")); err != nil {
+	if err := writeFile(absentTarget, aptMarkerLine+"\n"+aptDeb822("https://mirrors.aliyun.com/debian", "bookworm", "main", "")); err != nil {
 		t.Fatal(err)
 	}
 	if msg, err := aptRestoreOriginal(absentTarget); err != nil || msg == "" {

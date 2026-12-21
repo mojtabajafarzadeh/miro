@@ -75,20 +75,31 @@ func aptTool() Tool {
 			if id == "debian" {
 				target = "/etc/apt/sources.list.d/debian.sources"
 			}
+			// Keep the keyring the original entries trust: apt prints
+			// "N: Missing Signed-By in the sources.list(5) entry" for a
+			// deb822 entry without Signed-By (it then falls back to
+			// trusted.gpg.d), so dropping it both warns and loosens
+			// verification. No original file/value: pin the distro keyring.
+			signedBy := aptDefaultSignedBy(id)
+			if orig, rerr := readFile(target); rerr == nil {
+				if v := deb822SignedBy(orig); v != "" {
+					signedBy = v
+				}
+			}
 			var content string
 			if secURL == base {
 				suites := codename + " " + codename + "-updates " + codename + "-security"
 				if id != "debian" {
 					suites += " " + codename + "-backports"
 				}
-				content = aptDeb822(base, suites, components)
+				content = aptDeb822(base, suites, components, signedBy)
 			} else {
 				suites := codename + " " + codename + "-updates"
 				if id != "debian" {
 					suites += " " + codename + "-backports"
 				}
-				content = aptDeb822(base, suites, components) + "\n" +
-					aptDeb822(secURL, codename+"-security", components)
+				content = aptDeb822(base, suites, components, signedBy) + "\n" +
+					aptDeb822(secURL, codename+"-security", components, signedBy)
 			}
 			// Archive the pre-miro sources file (or record that it was
 			// absent) so unset can restore the distro default instead of
@@ -315,13 +326,38 @@ func aptRestoreOriginal(target string) (string, error) {
 	return "", nil
 }
 
-// aptDeb822 renders one deb822 stanza.
-func aptDeb822(uri, suites, components string) string {
-	return "Types: deb\n" +
+// aptDeb822 renders one deb822 stanza. signedBy is the Signed-By value
+// (a keyring path); it is omitted when empty.
+func aptDeb822(uri, suites, components, signedBy string) string {
+	out := "Types: deb\n" +
 		"URIs: " + uri + "\n" +
 		"Suites: " + suites + "\n" +
-		"Components: " + components + "\n" +
-		"Enabled: yes\n"
+		"Components: " + components + "\n"
+	if signedBy != "" {
+		out += "Signed-By: " + signedBy + "\n"
+	}
+	return out + "Enabled: yes\n"
+}
+
+// deb822SignedBy returns the Signed-By value of the first deb822 stanza that
+// has one ("" when absent).
+func deb822SignedBy(data string) string {
+	for _, line := range strings.Split(data, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Signed-By:") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "Signed-By:"))
+		}
+	}
+	return ""
+}
+
+// aptDefaultSignedBy is the archive keyring of the distro, used when the
+// original sources give no Signed-By to preserve.
+func aptDefaultSignedBy(id string) string {
+	if id == "debian" {
+		return "/usr/share/keyrings/debian-archive-keyring.gpg"
+	}
+	return "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 }
 
 // aptSecurityMirror returns the security base for the given main mirror.
