@@ -1,0 +1,58 @@
+name: Live conda probe
+
+on:
+  push:
+    branches: [fix/conda-repodata-probe]
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Probe conda mirrors with Go net/http
+        run: |
+          cat > /tmp/probe.go <<'EOF'
+          package main
+
+          import (
+          	"bytes"
+          	"fmt"
+          	"io"
+          	"net/http"
+          	"time"
+          )
+
+          func main() {
+          	urls := []string{
+          		"https://mirrors.tuna.tsinghua.edu.cn/anaconda/pkgs/main/noarch/repodata.json",
+          		"https://mirrors.ustc.edu.cn/anaconda/pkgs/main/noarch/repodata.json",
+          		"https://mirrors.aliyun.com/anaconda/pkgs/main/noarch/repodata.json",
+          		"https://mirrors.cloud.tencent.com/anaconda/pkgs/main/noarch/repodata.json",
+          		"https://repo.huaweicloud.com/anaconda/pkgs/main/noarch/repodata.json",
+          	}
+          	client := &http.Client{Timeout: 30 * time.Second}
+          	for _, u := range urls {
+          		resp, err := client.Get(u)
+          		if err != nil {
+          			fmt.Printf("%s\tERR\t%v\n", u, err)
+          			continue
+          		}
+          		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+          		resp.Body.Close()
+          		trimmed := bytes.TrimSpace(body)
+          		first := byte(0)
+          		if len(trimmed) > 0 {
+          			first = trimmed[0]
+          		}
+          		fmt.Printf("%s\tstatus=%d\tct=%s\tfirst=%q\tread=%d\treaderr=%v\n",
+          			u, resp.StatusCode, resp.Header.Get("Content-Type"), first, len(body), rerr)
+          	}
+          }
+          EOF
+          go run /tmp/probe.go
