@@ -119,8 +119,8 @@ func TestBunApplyAppendsInstallSection(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(cfg)
-	if !strings.Contains(string(data), "[install]\nregistry = \"https://new.example\"") {
-		t.Fatalf("registry not inserted in [install]:\n%s", data)
+	if string(data) != "[install]\nexact = true\nregistry = \"https://new.example\"" {
+		t.Fatalf("registry not appended to [install]:\n%s", data)
 	}
 	if strings.Count(string(data), "[install]") != 1 {
 		t.Fatalf("duplicate [install] section:\n%s", data)
@@ -132,7 +132,7 @@ func TestBunApplyAppendsInstallSection(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ = os.ReadFile(cfg2)
-	if !strings.Contains(string(data), "[install]\nregistry = \"https://new.example\"") {
+	if string(data) != "[install]\nregistry = \"https://new.example\"" {
 		t.Fatalf("new file is not valid bun config:\n%s", data)
 	}
 }

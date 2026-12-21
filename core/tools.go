@@ -497,7 +497,10 @@ func bunRegistryInfo(data string) (string, bunRegistryForm, bool) {
 // setBunPlainRegistry updates a plain [install] registry string, preserving
 // the line's indentation and trailing comment.
 func setBunPlainRegistry(data, url string) string {
-	lines := strings.Split(data, "\n")
+	var lines []string
+	if data != "" {
+		lines = strings.Split(data, "\n")
+	}
 	var out []string
 	in, seen, done := false, false, false
 	for _, line := range lines {
@@ -527,6 +530,9 @@ func setBunPlainRegistry(data, url string) string {
 		out = append(out, line)
 	}
 	if in && !done {
+		for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+			out = out[:len(out)-1]
+		}
 		out = append(out, `registry = "`+url+`"`)
 		done = true
 	}
