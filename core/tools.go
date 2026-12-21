@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -240,6 +241,304 @@ func npxTool() Tool {
 
 // ---- bun ----
 
+type bunRegistryForm int
+
+const (
+	bunFormNone bunRegistryForm = iota
+	bunFormPlain
+	bunFormTable
+	bunFormDotted
+	bunFormInline
+)
+
+func (f bunRegistryForm) String() string {
+	switch f {
+	case bunFormTable:
+		return "[install.registry] table"
+	case bunFormDotted:
+		return "dotted install.registry key"
+	case bunFormInline:
+		return "inline table"
+	}
+	return "plain string"
+}
+
+// tomlSplitComment splits a TOML line at the first '#' outside a string.
+func tomlSplitComment(s string) (string, string) {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if quote == '"' && escaped {
+				escaped = false
+				continue
+			}
+			if quote == '"' && c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '#':
+			return s[:i], s[i:]
+		}
+	}
+	return s, ""
+}
+
+// tomlQuoted advances string state; it reports whether c was consumed inside
+// a quoted string (or opened one).
+func tomlQuoted(c byte, quote *byte, escaped *bool) bool {
+	if *quote != 0 {
+		if *quote == '"' && *escaped {
+			*escaped = false
+			return true
+		}
+		if *quote == '"' && c == '\\' {
+			*escaped = true
+			return true
+		}
+		if c == *quote {
+			*quote = 0
+		}
+		return true
+	}
+	if c == '"' || c == '\'' {
+		*quote = c
+		return true
+	}
+	return false
+}
+
+// tomlTopLevelIndex returns the first target at nesting depth zero outside
+// strings, or -1.
+func tomlTopLevelIndex(s string, target byte) int {
+	var quote byte
+	escaped := false
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if tomlQuoted(c, &quote, &escaped) {
+			continue
+		}
+		switch c {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+		default:
+			if c == target && depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// tomlSplitTopLevel splits s on sep outside strings and nested tables.
+func tomlSplitTopLevel(s string, sep byte) []string {
+	var out []string
+	start := 0
+	var quote byte
+	escaped := false
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if tomlQuoted(c, &quote, &escaped) {
+			continue
+		}
+		switch c {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+		default:
+			if c == sep && depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(out, s[start:])
+}
+
+// tomlInlineInner returns the body of a single inline table value.
+func tomlInlineInner(value string) (string, bool) {
+	value, _ = tomlSplitComment(value)
+	value = strings.TrimSpace(value)
+	if !strings.HasPrefix(value, "{") {
+		return "", false
+	}
+	var quote byte
+	escaped := false
+	depth := 0
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if tomlQuoted(c, &quote, &escaped) {
+			continue
+		}
+		switch c {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth == 0 {
+				if strings.TrimSpace(value[i+1:]) != "" {
+					return "", false
+				}
+				return value[1:i], true
+			}
+		}
+	}
+	return "", false
+}
+
+// tomlInlineFind returns the raw value of key in an inline table.
+func tomlInlineFind(value, key string) (string, bool) {
+	inner, ok := tomlInlineInner(value)
+	if !ok {
+		return "", false
+	}
+	for _, field := range tomlSplitTopLevel(inner, ',') {
+		eq := tomlTopLevelIndex(field, '=')
+		if eq < 0 {
+			continue
+		}
+		k := strings.TrimSpace(field[:eq])
+		if unquoted, err := strconv.Unquote(k); err == nil {
+			k = unquoted
+		} else {
+			k = strings.Trim(k, `"'`)
+		}
+		if k == key {
+			return strings.TrimSpace(field[eq+1:]), true
+		}
+	}
+	return "", false
+}
+
+// bunRegistryInfo reads the registry URL from every Bun config form and
+// reports which form the file uses. Plain [install] registry strings are
+// editable; [install.registry], dotted keys and inline tables are read but
+// left alone by Apply/Unset so tokens and table values are never lost.
+func bunRegistryInfo(data string) (string, bunRegistryForm, bool) {
+	if exists, _ := tomlSectionState(data, "[install.registry]"); exists {
+		if v, ok := tomlSectionValue(data, "[install.registry]", "url"); ok {
+			return v, bunFormTable, true
+		}
+		return "", bunFormTable, true
+	}
+	section := ""
+	for _, line := range strings.Split(data, "\n") {
+		ls := strings.TrimSpace(line)
+		if h, ok := tomlHeader(ls); ok {
+			section = h
+			continue
+		}
+		if ls == "" || strings.HasPrefix(ls, "#") {
+			continue
+		}
+		eq := strings.IndexByte(ls, '=')
+		if eq < 0 {
+			continue
+		}
+		key := strings.TrimSpace(ls[:eq])
+		raw := strings.TrimSpace(ls[eq+1:])
+		switch section {
+		case "":
+			switch key {
+			case "install.registry", "install.registry.url":
+				if key == "install.registry.url" {
+					return tomlValue(raw), bunFormDotted, true
+				}
+				if strings.HasPrefix(strings.TrimSpace(raw), "{") {
+					if v, ok := tomlInlineFind(raw, "url"); ok {
+						return tomlValue(v), bunFormDotted, true
+					}
+					return "", bunFormDotted, true
+				}
+				return tomlValue(raw), bunFormDotted, true
+			case "install":
+				if reg, ok := tomlInlineFind(raw, "registry"); ok {
+					if strings.HasPrefix(strings.TrimSpace(reg), "{") {
+						if v, ok := tomlInlineFind(reg, "url"); ok {
+							return tomlValue(v), bunFormInline, true
+						}
+						return "", bunFormInline, true
+					}
+					return tomlValue(reg), bunFormInline, true
+				}
+			}
+		case "[install]":
+			switch key {
+			case "registry.url":
+				return tomlValue(raw), bunFormDotted, true
+			case "registry":
+				if strings.HasPrefix(strings.TrimSpace(raw), "{") {
+					if v, ok := tomlInlineFind(raw, "url"); ok {
+						return tomlValue(v), bunFormInline, true
+					}
+					return "", bunFormInline, true
+				}
+				return tomlValue(raw), bunFormPlain, true
+			}
+		}
+	}
+	return "", bunFormNone, false
+}
+
+// setBunPlainRegistry updates a plain [install] registry string, preserving
+// the line's indentation and trailing comment.
+func setBunPlainRegistry(data, url string) string {
+	lines := strings.Split(data, "\n")
+	var out []string
+	in, seen, done := false, false, false
+	for _, line := range lines {
+		ls := strings.TrimSpace(line)
+		if h, ok := tomlHeader(ls); ok {
+			if h == "[install]" {
+				in, seen = true, true
+			} else if in && !done {
+				out = append(out, `registry = "`+url+`"`)
+				done, in = true, false
+			} else {
+				in = false
+			}
+		} else if in && !done {
+			if i := strings.Index(ls, "="); i >= 0 && strings.TrimSpace(ls[:i]) == "registry" {
+				indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+				_, comment := tomlSplitComment(line[i+1:])
+				replacement := indent + `registry = "` + url + `"`
+				if comment != "" {
+					replacement += " " + strings.TrimSpace(comment)
+				}
+				out = append(out, replacement)
+				done = true
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	if in && !done {
+		out = append(out, `registry = "`+url+`"`)
+		done = true
+	}
+	if !done && !seen {
+		if len(out) > 0 && strings.TrimSpace(out[len(out)-1]) != "" {
+			out = append(out, "")
+		}
+		out = append(out, "[install]", `registry = "`+url+`"`)
+	}
+	return strings.Join(out, "\n")
+}
+
 func bunTool() Tool {
 	cfg := filepath.Join(home(), ".bunfig.toml")
 	return Tool{
@@ -257,17 +556,17 @@ func bunTool() Tool {
 			if err != nil {
 				return "", fmt.Errorf("default (https://registry.npmjs.org)")
 			}
-			if v, ok := tomlSectionValue(data, "[install]", "registry"); ok && v != "" {
+			if v, _, ok := bunRegistryInfo(data); ok && v != "" {
 				return v, nil
 			}
 			return "", fmt.Errorf("default (https://registry.npmjs.org)")
 		},
 		Apply: func(url string) (string, error) {
 			data, _ := readFile(cfg)
-			// Only the registry key inside [install] is touched: it may carry
-			// a trailing comment, and appending a second [install] section
-			// would make the TOML invalid.
-			out := setTomlKeyInSection(data, "[install]", "registry", `"`+url+`"`)
+			if _, form, ok := bunRegistryInfo(data); ok && form != bunFormPlain {
+				return "", fmt.Errorf("cannot update registry in %s: it uses a %s; edit the file manually", cfg, form)
+			}
+			out := setBunPlainRegistry(data, url)
 			if err := writeFile(cfg, out); err != nil {
 				return "", err
 			}
@@ -275,8 +574,12 @@ func bunTool() Tool {
 		},
 		Unset: func() (string, error) {
 			data, _ := readFile(cfg)
-			if _, ok := tomlSectionValue(data, "[install]", "registry"); !ok {
+			_, form, ok := bunRegistryInfo(data)
+			if !ok {
 				return "", fmt.Errorf("nothing to unset")
+			}
+			if form != bunFormPlain {
+				return "", fmt.Errorf("cannot unset registry in %s: it uses a %s; edit the file manually", cfg, form)
 			}
 			out := removeTomlKey(data, "[install]", "registry")
 			if err := writeFile(cfg, out); err != nil {

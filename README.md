@@ -240,3 +240,8 @@ each rollback, so a rollback is itself undoable.
 - `uv.toml` is written with top-level keys (`index-url`, `http-proxy`,
   `https-proxy`); a legacy `[global]` table left by older builds is repaired
   automatically on the next read/write.
+- `bun` writes the plain string form `registry = "..."` inside `[install]`.
+  If `~/.bunfig.toml` uses `[install.registry]`, a dotted `install.registry`
+  key, or an inline table, `Current` still reads its `url`, while Apply and
+  Unset refuse and leave the file untouched so tokens and table values are
+  not lost.
