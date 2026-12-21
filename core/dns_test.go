@@ -260,10 +260,10 @@ func TestConfFilesInDirsOrder(t *testing.T) {
 		names = append(names, rel)
 	}
 	want := []string{
-		"etc/systemd/resolved.conf",
-		"etc/systemd/resolved.conf.d/10-b.conf",
-		"run/systemd/resolved.conf.d/20-c.conf",
-		"etc/systemd/resolved.conf.d/50-a.conf",
+		filepath.Join("etc", "systemd", "resolved.conf"),
+		filepath.Join("etc", "systemd", "resolved.conf.d", "10-b.conf"),
+		filepath.Join("run", "systemd", "resolved.conf.d", "20-c.conf"),
+		filepath.Join("etc", "systemd", "resolved.conf.d", "50-a.conf"),
 	}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("order = %v; want %v", names, want)
