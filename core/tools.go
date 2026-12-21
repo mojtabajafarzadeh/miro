@@ -54,6 +54,7 @@ func pypiTool() Tool {
 			Mirror{Name: "Chabokan (Iran)", URL: "https://mirror2.chabokan.net/pypi/simple/"},
 		},
 		Files: pipConfigFiles(),
+		Ping:  probePinger("pypi"),
 		Current: func() (string, error) {
 			if out, err := sh("pip", "config", "get", "global.index-url"); err == nil && out != "" {
 				return out, nil
@@ -155,6 +156,7 @@ func npmTool() Tool {
 			Mirror{Name: "Chrepo (Iran)", URL: "https://npm.chrepo.ir/"},
 		},
 		Files: npmFiles(),
+		Ping:  probePinger("npm"),
 		Current: func() (string, error) {
 			out, err := sh("npm", "config", "get", "registry")
 			if err != nil || out == "" {
@@ -210,6 +212,7 @@ func npxTool() Tool {
 		Desc:    "npx uses the npm registry",
 		Mirrors: npmTool().Mirrors,
 		Files:   npmFiles(),
+		Ping:    probePinger("npx"),
 		Current: func() (string, error) {
 			out, err := sh("npm", "config", "get", "registry")
 			if err != nil || out == "" {
@@ -242,6 +245,7 @@ func bunTool() Tool {
 	return Tool{
 		Name: "bun",
 		Desc: "Bun package registry (~/.bunfig.toml)",
+		Ping: probePinger("bun"),
 		Mirrors: []Mirror{
 			Mirror{Name: "npmmirror (Taobao)", URL: "https://registry.npmmirror.com"},
 			Mirror{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/repository/npm/"},
@@ -290,6 +294,7 @@ func cargoTool() Tool {
 	return Tool{
 		Name: "cargo",
 		Desc: "Rust crate registry (~/.cargo/config.toml)",
+		Ping: probePinger("cargo"),
 		Mirrors: []Mirror{
 			Mirror{Name: "USTC", URL: "https://mirrors.ustc.edu.cn/crates.io-index/"},
 			Mirror{Name: "Tsinghua TUNA", URL: "https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"},
@@ -403,6 +408,7 @@ func dockerTool() Tool {
 	return Tool{
 		Name:      "docker",
 		Desc:      "Docker daemon registry-mirrors (" + dockerDaemonFile() + ")",
+		Ping:      probePinger("docker"),
 		NeedsRoot: dockerNeedsRoot(),
 		Mirrors: []Mirror{
 			// USTC and NetEase 163 mirrors were removed: they no longer
@@ -525,6 +531,7 @@ func composerTool() Tool {
 	return Tool{
 		Name: "composer",
 		Desc: "PHP Composer Packagist mirror",
+		Ping: probePinger("composer"),
 		Mirrors: []Mirror{
 			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/composer/"},
 			Mirror{Name: "Tencent Cloud", URL: "https://mirrors.cloud.tencent.com/composer/"},
@@ -606,6 +613,7 @@ func goTool() Tool {
 		Files: []string{
 			goEnvFile(),
 		},
+		Ping: probePinger("go"),
 		Mirrors: []Mirror{
 			Mirror{Name: "goproxy.cn (Qiniu)", URL: "https://goproxy.cn,direct"},
 			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/goproxy/,direct"},
@@ -643,6 +651,7 @@ func uvTool() Tool {
 	return Tool{
 		Name: "uv",
 		Desc: "uv (python) default index",
+		Ping: probePinger("uv"),
 		Mirrors: []Mirror{
 			Mirror{Name: "Tsinghua TUNA", URL: "https://pypi.tuna.tsinghua.edu.cn/simple"},
 			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/pypi/simple/"},

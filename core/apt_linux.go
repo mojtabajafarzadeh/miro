@@ -20,6 +20,7 @@ func aptTool() Tool {
 	return Tool{
 		Name:      "apt",
 		Desc:      "APT sources list (per-distro)",
+		Ping:      probePinger("apt"),
 		NeedsRoot: true,
 		Mirrors: []Mirror{
 			Mirror{Name: "Aliyun", URL: "https://mirrors.aliyun.com/ubuntu/"},
@@ -63,15 +64,7 @@ func aptTool() Tool {
 			if codename == "" {
 				return "", fmt.Errorf("could not read VERSION_CODENAME from /etc/os-release")
 			}
-			base := urlTrimSlash(url)
-			if id == "debian" {
-				base = strings.Replace(base, "/ubuntu", "/debian", 1)
-				if !strings.Contains(base, "/debian") {
-					base += "/debian"
-				}
-			} else {
-				base = aptArchBase(base)
-			}
+			base := aptMainBase(url, id)
 			secURL := aptSecurityMirror(base, id)
 			components := "main restricted universe multiverse"
 			if id == "debian" {
@@ -383,10 +376,55 @@ func aptDefaultSignedBy(id string) string {
 	return "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 }
 
+// aptMainBase maps a chosen mirror URL to the archive base Apply writes for
+// this distro and architecture: Debian uses /debian, Ubuntu uses the
+// architecture's base (ubuntu-ports on non-x86).
+func aptMainBase(raw, id string) string {
+	base := urlTrimSlash(raw)
+	if id == "debian" {
+		base = strings.Replace(base, "/ubuntu", "/debian", 1)
+		if !strings.Contains(base, "/debian") {
+			base += "/debian"
+		}
+		return base
+	}
+	return aptArchBase(base)
+}
+
+// aptProbeURL is the Release endpoint used to check an apt mirror. It uses
+// the same base rewrite as Apply.
+func aptProbeURL(mirrorURL string) string {
+	id, codename := distroInfo()
+	return aptProbeURLFor(mirrorURL, id, codename, runtime.GOARCH)
+}
+
+// aptProbeURLFor is aptProbeURL with the distro and architecture injected.
+func aptProbeURLFor(mirrorURL, id, codename, arch string) string {
+	if codename == "" {
+		return mirrorURL
+	}
+	base := urlTrimSlash(mirrorURL)
+	if id == "debian" {
+		base = strings.Replace(base, "/ubuntu", "/debian", 1)
+		if !strings.Contains(base, "/debian") {
+			base += "/debian"
+		}
+	} else {
+		base = aptArchBaseFor(base, arch)
+	}
+	return base + "/dists/" + codename + "/Release"
+}
+
 // aptArchBase maps a mirror's Ubuntu base to the path this architecture is
 // served from: non-x86 machines (arm64, armhf, ...) are on ubuntu-ports.
 func aptArchBase(base string) string {
-	switch runtime.GOARCH {
+	return aptArchBaseFor(base, runtime.GOARCH)
+}
+
+// aptArchBaseFor is aptArchBase with the architecture injected so tests can
+// cover both amd64 and arm64 on any machine.
+func aptArchBaseFor(base, arch string) string {
+	switch arch {
 	case "amd64", "386", "i386":
 		return base
 	}

@@ -94,3 +94,96 @@ func TestPingRejectsHTTPError(t *testing.T) {
 		t.Fatalf("GET fallback failed: %v", err)
 	}
 }
+
+func TestToolProbeURLs(t *testing.T) {
+	cases := []struct {
+		name    string
+		tool    string
+		path    string
+		status  int
+		mirror  func(string) string
+		wantErr bool
+	}{
+		{name: "pypi", tool: "pypi", path: "/pip/", status: 200},
+		{name: "uv", tool: "uv", path: "/pip/", status: 200},
+		{name: "npm", tool: "npm", path: "/is-number", status: 200},
+		{name: "npx", tool: "npx", path: "/is-number", status: 200},
+		{name: "bun", tool: "bun", path: "/is-number", status: 200},
+		{name: "composer", tool: "composer", path: "/packages.json", status: 200},
+		{name: "cargo", tool: "cargo", path: "/config.json", status: 200,
+			mirror: func(u string) string { return "sparse+" + u }},
+		{name: "go-comma", tool: "go", path: "/golang.org/x/text/@v/list", status: 200,
+			mirror: func(u string) string { return u + ",direct" }},
+		{name: "go-pipe", tool: "go", path: "/golang.org/x/text/@v/list", status: 200,
+			mirror: func(u string) string { return u + "|direct" }},
+		{name: "docker-401", tool: "docker", path: "/v2/", status: 401},
+		{name: "docker-200", tool: "docker", path: "/v2/", status: 200},
+		{name: "docker-503", tool: "docker", path: "/v2/", status: 503, wantErr: true},
+		{name: "pypi-404", tool: "pypi", path: "/pip/", status: 404, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			seen := make(chan string, 4)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case seen <- r.URL.Path:
+				default:
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			mirrorURL := srv.URL
+			if tc.mirror != nil {
+				mirrorURL = tc.mirror(srv.URL)
+			}
+			_, err := probePinger(tc.tool)(Mirror{URL: mirrorURL})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			select {
+			case got := <-seen:
+				if got != tc.path {
+					t.Fatalf("requested path = %q, want %q", got, tc.path)
+				}
+			default:
+				t.Fatal("probe sent no request")
+			}
+		})
+	}
+}
+
+// TestPingViaProxyUsesProbeURL: a proxied ping must request the same probe
+// path and use the same health rule as the direct tool ping.
+func TestPingViaProxyUsesProbeURL(t *testing.T) {
+	for _, tc := range []struct {
+		tool   string
+		path   string
+		status int
+	}{
+		{tool: "npm", path: "/is-number", status: 200},
+		{tool: "docker", path: "/v2/", status: 401},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			seen := make(chan string, 4)
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case seen <- r.URL.Path:
+				default:
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer proxy.Close()
+			if _, err := PingViaProxyFor(tc.tool, proxy.URL, "http://mirror.example"); err != nil {
+				t.Fatalf("ping via proxy failed: %v", err)
+			}
+			select {
+			case got := <-seen:
+				if got != tc.path {
+					t.Fatalf("proxy requested %q, want %q", got, tc.path)
+				}
+			default:
+				t.Fatal("proxy received no request")
+			}
+		})
+	}
+}

@@ -58,10 +58,54 @@ func loopbackHost(host string) bool {
 	return strings.HasPrefix(host, "127.")
 }
 
-// BestMirror pings every mirror of the named tool in parallel, returns the
-// one with the lowest latency (excluding failures). If none is reachable it
-// returns an error. If the tool needs root and we are not root, it returns
-// an error explaining that.
+// probeHealthy reports whether an HTTP status means the tool's probe works.
+// Docker's registry API answers 401 at /v2/ until a token is requested; that
+// is healthy. Every other listed tool is healthy below 400.
+func probeHealthy(tool string, status int) bool {
+	if tool == "docker" {
+		return status == http.StatusOK || status == http.StatusUnauthorized
+	}
+	return status < 400
+}
+
+// toolProbeURL maps a mirror URL to the endpoint that proves the protocol
+// works, following the per-tool table (README: Mirror health checks).
+func toolProbeURL(tool, mirrorURL string) string {
+	base := strings.TrimSpace(mirrorURL)
+	switch tool {
+	case "go":
+		if i := strings.IndexAny(base, ",|"); i >= 0 {
+			base = base[:i]
+		}
+		base = strings.TrimSpace(base)
+		return strings.TrimRight(base, "/") + "/golang.org/x/text/@v/list"
+	case "docker":
+		return strings.TrimRight(base, "/") + "/v2/"
+	case "cargo":
+		base = strings.TrimPrefix(base, "sparse+")
+		return strings.TrimRight(base, "/") + "/config.json"
+	case "pypi", "uv":
+		return strings.TrimRight(base, "/") + "/pip/"
+	case "npm", "npx", "bun":
+		return strings.TrimRight(base, "/") + "/is-number"
+	case "composer":
+		return strings.TrimRight(base, "/") + "/packages.json"
+	case "apt":
+		return aptProbeURL(base)
+	}
+	return mirrorURL
+}
+
+// probePinger returns the Tool.Ping hook for a listed tool: it measures the
+// tool-specific probe URL, not the mirror's root.
+func probePinger(tool string) func(Mirror) (time.Duration, error) {
+	return func(m Mirror) (time.Duration, error) {
+		return pingURL(toolProbeURL(tool, m.URL), func(status int) bool {
+			return probeHealthy(tool, status)
+		})
+	}
+}
+
 // bestMirror pings all mirrors of the tool and returns the fastest one.
 func (t Tool) bestMirror() (Mirror, error) {
 	if t.NeedsRoot && !IsRoot() {
@@ -160,6 +204,21 @@ func ActiveProxy(mirrorURL string) string {
 // proxyURL (an HTTP request sent via that proxy). The benchmark is the real
 // destination reachable through the proxy, not the proxy's own address.
 func PingViaProxy(proxyURL, targetURL string) (time.Duration, error) {
+	return pingViaProxyURL(proxyURL, targetURL, func(status int) bool {
+		return status < 400
+	})
+}
+
+// PingViaProxyFor pings a mirror through a proxy using the tool's own probe
+// URL and health rule, so a proxied ping measures the same endpoint as a
+// direct Tool.Ping.
+func PingViaProxyFor(toolName, proxyURL, mirrorURL string) (time.Duration, error) {
+	return pingViaProxyURL(proxyURL, toolProbeURL(toolName, mirrorURL), func(status int) bool {
+		return probeHealthy(toolName, status)
+	})
+}
+
+func pingViaProxyURL(proxyURL, targetURL string, healthy func(int) bool) (time.Duration, error) {
 	pu, err := url.Parse(proxyURL)
 	if err != nil || pu.Host == "" {
 		return 0, fmt.Errorf("invalid proxy url")
@@ -170,20 +229,27 @@ func PingViaProxy(proxyURL, targetURL string) (time.Duration, error) {
 	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Timeout: 10 * time.Second, Transport: tr}
-	// single attempt: a dead proxy fails fast on connect refused, and a
-	// HEAD->GET retry would only double the wait
-	req, err := http.NewRequest(http.MethodHead, targetURL, nil)
-	if err != nil {
-		return 0, err
+	var lastErr error
+	for _, method := range []string{http.MethodHead, http.MethodGet} {
+		req, err := http.NewRequest(method, targetURL, nil)
+		if err != nil {
+			return 0, err
+		}
+		start := time.Now()
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		resp.Body.Close()
+		if !healthy(resp.StatusCode) {
+			lastErr = fmt.Errorf("%s: HTTP %d", targetURL, resp.StatusCode)
+			continue
+		}
+		return time.Since(start), nil
 	}
-	start := time.Now()
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
-	resp.Body.Close()
-	return time.Since(start), nil
+	return 0, lastErr
 }
 
 // dnsProbeName is the name resolved when measuring DNS server latency.
@@ -224,6 +290,11 @@ func PingDNS(server string) (time.Duration, error) {
 // request (GET fallback) to its URL. net/http honors HTTP(S)_PROXY, so this
 // also works behind a proxy. Returns the elapsed time.
 func Ping(mirrorURL string) (time.Duration, error) {
+	return pingURL(mirrorURL, func(status int) bool { return status < 400 })
+}
+
+// pingURL measures one URL and accepts it when healthy(status) is true.
+func pingURL(mirrorURL string, healthy func(int) bool) (time.Duration, error) {
 	if _, err := url.Parse(mirrorURL); err != nil {
 		return 0, fmt.Errorf("invalid url")
 	}
@@ -245,7 +316,7 @@ func Ping(mirrorURL string) (time.Duration, error) {
 		// A reachable-but-broken mirror (403/404/503) must not win "fastest":
 		// the server answered, but it cannot serve packages. Try the next
 		// method once (HEAD may be refused where GET works), then fail.
-		if resp.StatusCode >= 400 {
+		if !healthy(resp.StatusCode) {
 			lastErr = fmt.Errorf("%s: HTTP %d", mirrorURL, resp.StatusCode)
 			continue
 		}

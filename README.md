@@ -9,6 +9,13 @@ screen adds a list of common mirrors with **ping latency** (measured
 automatically when the tool opens), plus a custom URL option. Enter applies the
 change instantly.
 
+Pings check a working endpoint for each protocol instead of the mirror root:
+Go `/golang.org/x/text/@v/list` (before `,direct`/`|direct`), Docker `/v2/`
+(200 or 401 is healthy), Cargo `/config.json`, PyPI/uv `/pip/`, npm/npx/bun
+`/is-number`, Composer `/packages.json`, and apt `/dists/<codename>/Release`.
+A proxied ping requests the same probe path through the proxy. Conda-family
+tools keep their existing root-URL check.
+
 ## Install
 
 Linux/macOS:

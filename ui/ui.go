@@ -538,7 +538,8 @@ func (m *Model) startPing() {
 			var err error
 			switch {
 			case mr.Proxy:
-				d, err = core.PingViaProxy(mr.URL, target)
+				// Same probe URL and health rule as the tool's direct ping.
+				d, err = core.PingViaProxyFor(m.tools[m.toolIdx].Name, mr.URL, target)
 			case hook != nil:
 				// e.g. dns: a real DNS query, not an HTTP request
 				d, err = hook(mr)

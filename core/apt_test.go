@@ -3,6 +3,8 @@
 package core
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -342,6 +344,40 @@ func TestAptDisableOldSourcesRoundTrip(t *testing.T) {
 	got, _ := os.ReadFile(aptSourcesList)
 	if string(got) != original {
 		t.Fatalf("restored file is not byte-for-byte the original:\n%q", got)
+	}
+}
+
+func TestAptProbeURL(t *testing.T) {
+	if got := aptProbeURLFor("https://mirror.example/ubuntu/", "ubuntu", "noble", "amd64"); got != "https://mirror.example/ubuntu/dists/noble/Release" {
+		t.Fatalf("amd64 probe = %q", got)
+	}
+	if got := aptProbeURLFor("https://mirror.example/ubuntu/", "ubuntu", "noble", "arm64"); got != "https://mirror.example/ubuntu-ports/dists/noble/Release" {
+		t.Fatalf("arm64 probe = %q", got)
+	}
+	if got := aptProbeURLFor("https://mirror.example/ubuntu", "debian", "bookworm", "arm64"); got != "https://mirror.example/debian/dists/bookworm/Release" {
+		t.Fatalf("debian probe = %q", got)
+	}
+
+	seen := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case seen <- r.URL.Path:
+		default:
+		}
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+	probe := aptProbeURLFor(srv.URL+"/ubuntu", "ubuntu", "noble", "arm64")
+	if _, err := pingURL(probe, func(status int) bool { return probeHealthy("apt", status) }); err != nil {
+		t.Fatalf("apt probe failed: %v", err)
+	}
+	select {
+	case got := <-seen:
+		if got != "/ubuntu-ports/dists/noble/Release" {
+			t.Fatalf("apt probe path = %q", got)
+		}
+	default:
+		t.Fatal("apt probe sent no request")
 	}
 }
 
