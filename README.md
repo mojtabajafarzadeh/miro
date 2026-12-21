@@ -207,9 +207,11 @@ followed, and any skipped snapshot path is listed in the rollback message.
   empty static list (`netsh interface ipv6 set dnsservers source=static
   address=none`), so router-advertised IPv6 resolvers are not mixed in; `u`
   puts each family back to its recorded static servers or to DHCP
-  (`source=dhcp`). This Windows path is written against the documented
-  cmdlets and registry layout and has not been verified on a live Windows
-  machine yet. DNS needs elevated rights on all platforms. The latency shown
+  (`source=dhcp`). Each generated netsh command is followed by a
+  `$LASTEXITCODE` check with `exit $LASTEXITCODE` so a partial failure is
+  not reported as success. This Windows path is written against the
+  documented cmdlets and registry layout and has not been verified on a live
+  Windows machine yet. DNS needs elevated rights on all platforms. The latency shown
   next to each DNS entry is the response time of a real DNS query sent to
   that server (not an HTTP request). The pre-miro state is recorded in
   `dns-state.json` in miro's config dir, and only after an apply succeeds.

@@ -453,20 +453,35 @@ func TestParseWinStaticDNS(t *testing.T) {
 }
 
 func TestWinNetshScript(t *testing.T) {
-	if g := winNetshScript("IPv4", "7", []string{"1.1.1.1"}, false); g != "netsh interface ipv4 set dnsservers name='7' source=static address=1.1.1.1 validate=no" {
+	guard := "; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+	if g := winNetshScript("IPv4", "7", []string{"1.1.1.1"}, false); g != "netsh interface ipv4 set dnsservers name='7' source=static address=1.1.1.1 validate=no"+guard {
 		t.Fatalf("v4 set = %q", g)
 	}
-	if g := winNetshScript("IPv6", "7", nil, false); g != "netsh interface ipv6 set dnsservers name='7' source=static address=none validate=no" {
+	if g := winNetshScript("IPv6", "7", nil, false); g != "netsh interface ipv6 set dnsservers name='7' source=static address=none validate=no"+guard {
 		t.Fatalf("v6 none = %q", g)
 	}
-	if g := winNetshScript("IPv4", "7", nil, true); g != "netsh interface ipv4 set dnsservers name='7' source=dhcp" {
+	if g := winNetshScript("IPv4", "7", nil, true); g != "netsh interface ipv4 set dnsservers name='7' source=dhcp"+guard {
 		t.Fatalf("v4 dhcp = %q", g)
 	}
 	g := winNetshScript("IPv6", "7", []string{"2606:4700::1111", "2606:4700::1001"}, false)
-	// ';' not '&': PowerShell 5.1 rejects '&' between commands
-	want := "netsh interface ipv6 set dnsservers name='7' source=static address=2606:4700::1111 validate=no; netsh interface ipv6 add dnsservers name='7' address=2606:4700::1001 validate=no"
+	// ';' not '&': PowerShell 5.1 rejects '&' between commands. Every netsh
+	// command gets its own $LASTEXITCODE check and exit.
+	want := "netsh interface ipv6 set dnsservers name='7' source=static address=2606:4700::1111 validate=no" + guard +
+		"; netsh interface ipv6 add dnsservers name='7' address=2606:4700::1001 validate=no" + guard
 	if g != want {
 		t.Fatalf("v6 list = %q want %q", g, want)
+	}
+	if got := strings.Count(g, "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"); got != 2 {
+		t.Fatalf("v6 list has %d exit checks, want 2: %q", got, g)
+	}
+	// A single-command script still checks the exit code.
+	for _, g := range []string{
+		winNetshScript("IPv4", "7", nil, true),
+		winNetshScript("IPv6", "7", nil, false),
+	} {
+		if !strings.HasSuffix(g, guard) {
+			t.Fatalf("single command lacks exit check: %q", g)
+		}
 	}
 }
 
