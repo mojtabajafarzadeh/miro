@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -152,10 +153,38 @@ func dnsTool() Tool {
 		// back from the recorded state (restore the pre-miro DNS and clear
 		// the state); file-backed backends keep the snapshot rollback.
 		RollbackState: dnsRollbackState,
+		RollbackAllow: dnsRollbackAllowed,
 		// Latency is the response time of a real DNS query sent to the
 		// server, not an HTTP request to its address.
 		Ping: func(m Mirror) (time.Duration, error) { return PingDNS(m.URL) },
 	}
+}
+
+const (
+	dnsNetplanRollbackDir  = "/etc/netplan"
+	dnsResolvedRollbackDir = "/etc/systemd/resolved.conf.d"
+)
+
+// dnsRollbackAllowed permits restoring only clean absolute paths directly
+// inside the dns drop-in directories: *.yaml under /etc/netplan and *.conf
+// under /etc/systemd/resolved.conf.d. Everything else, including .. paths
+// and paths outside those directories (such as symlink targets), is rejected.
+func dnsRollbackAllowed(p string) bool {
+	return dnsRollbackAllowedIn(p, dnsNetplanRollbackDir, dnsResolvedRollbackDir)
+}
+
+func dnsRollbackAllowedIn(p, netplanDir, resolvedDir string) bool {
+	if p == "" || !strings.HasPrefix(p, "/") || path.Clean(p) != p {
+		return false
+	}
+	dir, base := path.Dir(p), path.Base(p)
+	switch dir {
+	case netplanDir:
+		return strings.HasSuffix(base, ".yaml")
+	case resolvedDir:
+		return strings.HasSuffix(base, ".conf")
+	}
+	return false
 }
 
 // winStaticRegPath is the registry key holding the interface's static DNS

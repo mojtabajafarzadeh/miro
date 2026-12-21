@@ -115,7 +115,11 @@ on Linux, `%APPDATA%\miro\` on Windows), including each file's permission bits
 (so a `0600` `.npmrc` stays `0600`). `b` in the TUI or
 `miro rollback <tool>` restores the newest snapshot byte-for-byte, deleting
 files that did not exist at snapshot time. A safety snapshot is taken before
-each rollback, so a rollback is itself undoable.
+each rollback, so a rollback is itself undoable. For `dns`, rollback also
+restores netplan (`*.yaml`) and systemd-resolved (`*.conf`) drop-ins that
+were deleted after the snapshot, but only clean absolute paths directly
+inside `/etc/netplan` and `/etc/systemd/resolved.conf.d`; symlinks are not
+followed, and any skipped snapshot path is listed in the rollback message.
 
 ## Notes
 
