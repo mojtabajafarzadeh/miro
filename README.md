@@ -17,7 +17,9 @@ Composer `/packages.json`, apt `/dists/<codename>/Release`, and conda-family
 `/noarch/repodata.json` under the mirror URL. Conda-family probes require a
 GET whose first non-space byte is `{`, so an HTML page or a bodyless HEAD
 response is not healthy. A proxied ping requests the same probe path through
-the proxy.
+the proxy. Conda-family built-in mirrors are Tsinghua TUNA, USTC and Huawei
+Cloud; Aliyun and Tencent were removed because their `/noarch/repodata.json`
+returned 404.
 
 ## Install
 
