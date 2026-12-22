@@ -17,8 +17,6 @@ func condaFamilyTool(name, desc, cfg string) Tool {
 		Mirrors: []Mirror{
 			{Name: "Tsinghua TUNA", URL: "https://mirrors.tuna.tsinghua.edu.cn/anaconda/pkgs/main"},
 			{Name: "USTC", URL: "https://mirrors.ustc.edu.cn/anaconda/pkgs/main"},
-			{Name: "Aliyun", URL: "https://mirrors.aliyun.com/anaconda/pkgs/main"},
-			{Name: "Tencent Cloud", URL: "https://mirrors.cloud.tencent.com/anaconda/pkgs/main"},
 			{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/anaconda/pkgs/main"},
 		},
 		Files: []string{cfg},

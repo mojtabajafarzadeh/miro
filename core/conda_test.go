@@ -1,6 +1,7 @@
 package core
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -35,6 +36,19 @@ func TestToolsIncludeConda(t *testing.T) {
 	for _, n := range []string{"conda", "mamba", "micromamba"} {
 		if !names[n] {
 			t.Fatalf("missing tool %s", n)
+		}
+	}
+}
+
+func TestCondaBuiltInMirrors(t *testing.T) {
+	want := []Mirror{
+		{Name: "Tsinghua TUNA", URL: "https://mirrors.tuna.tsinghua.edu.cn/anaconda/pkgs/main"},
+		{Name: "USTC", URL: "https://mirrors.ustc.edu.cn/anaconda/pkgs/main"},
+		{Name: "Huawei Cloud", URL: "https://repo.huaweicloud.com/anaconda/pkgs/main"},
+	}
+	for _, tl := range []Tool{condaTool(), mambaTool(), micromambaTool()} {
+		if !reflect.DeepEqual(tl.Mirrors, want) {
+			t.Fatalf("%s mirrors = %+v, want %+v", tl.Name, tl.Mirrors, want)
 		}
 	}
 }
