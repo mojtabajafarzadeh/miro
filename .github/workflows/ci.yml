@@ -39,7 +39,7 @@ jobs:
 
       - name: Installer syntax
         shell: bash
-        run: bash -n install.sh
+        run: sh -n install.sh
 
       - name: Test
         run: go test ./...
