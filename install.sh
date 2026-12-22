@@ -1,16 +1,16 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # miro installer — downloads the latest release binary and installs it.
 # Usage:
-#   bash <(curl -fsSL https://raw.githubusercontent.com/mojtabajafarzadeh/miro/main/install.sh)
+#   curl -fsSL https://raw.githubusercontent.com/mojtabajafarzadeh/miro/main/install.sh | sh
 # Environment overrides:
-#   MIRO_INSTALL_DIR   install destination (default: ~/.local/bin)
+#   MIRO_INSTALL_DIR   install destination (default: /usr/local/bin when possible, else ~/.local/bin)
 #   MIRO_VERSION       release tag to install (default: latest)
-set -euo pipefail
+set -eu
 
 REPO="mojtabajafarzadeh/miro"
-DEST="${MIRO_INSTALL_DIR:-$HOME/.local/bin}"
 
 err() { printf 'error: %s\n' "$*" >&2; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$OS" in
@@ -42,7 +42,9 @@ fi
 URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET}"
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+cleanup() { rm -rf "$TMP"; }
+trap cleanup 0
+trap 'cleanup; exit 1' HUP INT TERM
 
 printf 'Downloading miro %s (%s)...\n' "$VERSION" "$ASSET"
 curl -fsSL "$URL" -o "$TMP/miro" || { err "download failed"; exit 1; }
@@ -79,14 +81,93 @@ else
     exit 1
   fi
 fi
-chmod +x "$TMP/miro"
 
-mkdir -p "$DEST"
-mv "$TMP/miro" "$DEST/miro"
+# Pick the destination before the final install. Nothing below uses sudo until
+# the downloaded binary is verified.
+USE_SUDO=0
+if [ -n "${MIRO_INSTALL_DIR:-}" ]; then
+  DEST="$MIRO_INSTALL_DIR"
+elif [ "$(id -u)" = "0" ]; then
+  DEST="/usr/local/bin"
+elif command -v sudo >/dev/null 2>&1; then
+  DEST="/usr/local/bin"
+  USE_SUDO=1
+else
+  DEST="$HOME/.local/bin"
+fi
+
+INSTALLED=0
+if [ "$USE_SUDO" = 1 ]; then
+  printf 'Installing to %s requires sudo; you may be prompted for your password.\n' "$DEST"
+  if sudo mkdir -p "$DEST" && sudo install -m 0755 "$TMP/miro" "$DEST/miro"; then
+    INSTALLED=1
+  else
+    warn "sudo install failed; falling back to $HOME/.local/bin"
+    DEST="$HOME/.local/bin"
+    if mkdir -p "$DEST" && install -m 0755 "$TMP/miro" "$DEST/miro"; then
+      INSTALLED=1
+    fi
+  fi
+else
+  if mkdir -p "$DEST" && install -m 0755 "$TMP/miro" "$DEST/miro"; then
+    INSTALLED=1
+  fi
+fi
+if [ "$INSTALLED" != 1 ]; then
+  err "could not install miro to $DEST"
+  exit 1
+fi
 
 printf '\nInstalled miro %s -> %s/miro\n' "$VERSION" "$DEST"
-case ":$PATH:" in
-  *":$DEST:"*) ;;
-  *) printf 'Note: %s is not in your PATH. Add it:\n  export PATH="%s:$PATH"\n' "$DEST" "$DEST" ;;
-esac
+
+# An old ~/.local/bin/miro can shadow a new install elsewhere. Remove it only
+# after a successful install, and only when it is a regular file that runs as
+# miro; otherwise warn. Never touch it if the install failed.
+OLD="$HOME/.local/bin/miro"
+if [ "$DEST" != "$HOME/.local/bin" ]; then
+  if [ -e "$OLD" ] || [ -L "$OLD" ]; then
+    if [ -f "$OLD" ] && [ ! -L "$OLD" ] && "$OLD" -h 2>/dev/null | grep -q miro; then
+      if rm -f "$OLD"; then
+        printf 'Removed old copy %s\n' "$OLD"
+      else
+        warn "$OLD still exists and may shadow $DEST/miro; remove it manually"
+      fi
+    else
+      warn "$OLD still exists and may shadow $DEST/miro; remove it manually"
+    fi
+  fi
+fi
+
+# For ~/.local/bin, make PATH work in a new terminal without a manual step.
+if [ "$DEST" = "$HOME/.local/bin" ]; then
+  case ":$PATH:" in
+    *":$DEST:"*) ;;
+    *)
+      shell_name="${SHELL:-sh}"
+      case "${shell_name##*/}" in
+        bash) rc="$HOME/.bashrc"; line='export PATH="$HOME/.local/bin:$PATH"' ;;
+        zsh) rc="$HOME/.zshrc"; line='export PATH="$HOME/.local/bin:$PATH"' ;;
+        fish) rc="$HOME/.config/fish/config.fish"; line='fish_add_path "$HOME/.local/bin"' ;;
+        *) rc="$HOME/.profile"; line='export PATH="$HOME/.local/bin:$PATH"' ;;
+      esac
+      rc_dir="${rc%/*}"
+      if [ "$rc_dir" != "$rc" ]; then
+        mkdir -p "$rc_dir" || warn "could not create $rc_dir"
+      fi
+      if [ -f "$rc" ] && grep -Fqx "$line" "$rc"; then
+        printf 'PATH entry already present in %s\n' "$rc"
+      else
+        if [ -f "$rc" ] && [ -s "$rc" ] && [ -n "$(tail -c 1 "$rc" 2>/dev/null)" ]; then
+          printf '\n' >> "$rc"
+        fi
+        if printf '%s\n' "$line" >> "$rc"; then
+          printf 'Added %s to PATH in %s\n' "$DEST" "$rc"
+        else
+          warn "could not add $DEST to PATH in $rc"
+        fi
+      fi
+      printf 'open a new terminal to use miro.\n'
+      ;;
+  esac
+fi
 printf 'Run: miro\n'

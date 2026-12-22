@@ -25,8 +25,8 @@ returned 404.
 
 Linux/macOS:
 
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/mojtabajafarzadeh/miro/main/install.sh)
+```sh
+curl -fsSL https://raw.githubusercontent.com/mojtabajafarzadeh/miro/main/install.sh | sh
 ```
 
 Windows (PowerShell):
@@ -35,13 +35,32 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/mojtabajafarzadeh/miro/main/install.ps1 | iex
 ```
 
-This downloads the latest release binary for your OS/architecture and installs
-it (Linux/macOS: `~/.local/bin/miro`; Windows: `%LOCALAPPDATA%\Programs\miro\miro.exe`).
-Both installers verify the binary against the release's `sha256sums.txt`
-before installing it and abort on a mismatch or a missing checksum. Releases
-`v0.1.0` through `v0.1.7` predate `sha256sums.txt`; installing one of those
-prints a warning and continues, while later releases fail if it is missing.
-Overrides: `MIRO_INSTALL_DIR`, `MIRO_VERSION`. No sudo/admin needed.
+This downloads the latest release binary for your OS/architecture and verifies
+it against the release's `sha256sums.txt` before installing it and aborting on
+a mismatch or a missing checksum. Releases `v0.1.0` through `v0.1.7` predate
+`sha256sums.txt`; installing one of those prints a warning and continues,
+while later releases fail if it is missing.
+
+On Linux/macOS the installer picks the destination in this order:
+
+1. `MIRO_INSTALL_DIR`, if set.
+2. `/usr/local/bin` when running as root.
+3. `/usr/local/bin` as a normal user when `sudo` is available: the download
+   and checksum verification run as you, then the installer prints that
+   installing to `/usr/local/bin` requires sudo before it asks for your
+   password.
+4. If `sudo` is missing or fails, `~/.local/bin`. When that directory is not
+   already in `PATH`, the installer adds it once to your shell's rc file
+   (`~/.bashrc`, `~/.zshrc`, `~/.config/fish/config.fish`, or `~/.profile`)
+   and prints `open a new terminal to use miro.`
+
+After a successful install outside `~/.local/bin`, an old
+`~/.local/bin/miro` is removed if it is a regular file that runs as miro, so
+it cannot shadow the new binary; anything else there is kept with a warning.
+`MIRO_VERSION` pins a release tag.
+
+On Windows the installer needs no admin rights and installs to
+`%LOCALAPPDATA%\Programs\miro\miro.exe`.
 
 Alternative — build from source:
 
@@ -233,9 +252,10 @@ followed, and any skipped snapshot path is listed in the rollback message.
   directory (`SUDO_USER` in `/etc/passwd`) instead of root's, so custom
   mirrors, backups, `dns-state.json` and per-tool config files such as
   `.npmrc` are the same whether miro runs with or without sudo; files miro
-  creates in the user's home are handed back to that user. Because the
-  installer puts the binary in `~/.local/bin`, start it under sudo by full
-  path: `sudo "$(command -v miro)"`.
+  creates in the user's home are handed back to that user. If the installer
+  put the binary in `~/.local/bin`, start it under sudo by full path:
+  `sudo "$(command -v miro)"` (sudo's `secure_path` usually does not include
+  `~/.local/bin`, so plain `sudo miro` may say "command not found").
 - If `HTTP_PROXY`/`HTTPS_PROXY` is set, a notice in the list shows that ping
   traffic routes via that proxy (per-mirror `NO_PROXY` exclusions honored).
 - Config files written (Linux paths; Windows equivalents in parentheses):
