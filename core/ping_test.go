@@ -112,11 +112,17 @@ func TestToolProbeURLs(t *testing.T) {
 		{name: "bun", tool: "bun", path: "/is-number", status: 200},
 		{name: "composer", tool: "composer", path: "/packages.json", status: 200},
 		{name: "conda", tool: "conda", path: "/anaconda/pkgs/main/noarch/repodata.json", status: 200,
-			mirror: func(u string) string { return u + "/anaconda/pkgs/main" }},
+			mirror: func(u string) string { return u + "/anaconda/pkgs/main" }, body: `{"packages":{}}`},
 		{name: "mamba", tool: "mamba", path: "/anaconda/pkgs/main/noarch/repodata.json", status: 200,
-			mirror: func(u string) string { return u + "/anaconda/pkgs/main" }},
+			mirror: func(u string) string { return u + "/anaconda/pkgs/main" }, body: `{"packages":{}}`},
 		{name: "micromamba", tool: "micromamba", path: "/anaconda/pkgs/main/noarch/repodata.json", status: 200,
-			mirror: func(u string) string { return u + "/anaconda/pkgs/main" }},
+			mirror: func(u string) string { return u + "/anaconda/pkgs/main" }, body: `{"packages":{}}`},
+		{name: "conda-html", tool: "conda", path: "/anaconda/pkgs/main/noarch/repodata.json", status: 200,
+			mirror: func(u string) string { return u + "/anaconda/pkgs/main" }, body: `<html>not repodata</html>`, wantErr: true},
+		{name: "mamba-html", tool: "mamba", path: "/anaconda/pkgs/main/noarch/repodata.json", status: 200,
+			mirror: func(u string) string { return u + "/anaconda/pkgs/main" }, body: `<html>not repodata</html>`, wantErr: true},
+		{name: "micromamba-html", tool: "micromamba", path: "/anaconda/pkgs/main/noarch/repodata.json", status: 200,
+			mirror: func(u string) string { return u + "/anaconda/pkgs/main" }, body: `<html>not repodata</html>`, wantErr: true},
 		{name: "cargo-json-dl", tool: "cargo", path: "/config.json", status: 200,
 			mirror: func(u string) string { return "sparse+" + u }, body: `{"dl":"https://example"}`},
 		{name: "cargo-html", tool: "cargo", path: "/config.json", status: 200,
@@ -171,6 +177,7 @@ func TestToolProbeURLs(t *testing.T) {
 func TestPingViaProxyUsesProbeURL(t *testing.T) {
 	for _, tc := range []struct {
 		tool    string
+		mirror  string
 		path    string
 		status  int
 		body    string
@@ -180,6 +187,8 @@ func TestPingViaProxyUsesProbeURL(t *testing.T) {
 		{tool: "docker", path: "/v2/", status: 401},
 		{tool: "cargo", path: "/config.json", status: 200, body: `{"dl":"https://example"}`},
 		{tool: "cargo", path: "/config.json", status: 200, body: `<html>not json</html>`, wantErr: true},
+		{tool: "conda", mirror: "http://mirror.example/anaconda/pkgs/main", path: "/anaconda/pkgs/main/noarch/repodata.json", status: 200, body: `{"packages":{}}`},
+		{tool: "conda", mirror: "http://mirror.example/anaconda/pkgs/main", path: "/anaconda/pkgs/main/noarch/repodata.json", status: 200, body: `<html>not repodata</html>`, wantErr: true},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			seen := make(chan string, 4)
@@ -194,7 +203,11 @@ func TestPingViaProxyUsesProbeURL(t *testing.T) {
 				}
 			}))
 			defer proxy.Close()
-			_, err := PingViaProxyFor(tc.tool, proxy.URL, "http://mirror.example")
+			mirrorURL := tc.mirror
+			if mirrorURL == "" {
+				mirrorURL = "http://mirror.example"
+			}
+			_, err := PingViaProxyFor(tc.tool, proxy.URL, mirrorURL)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("ping via proxy err = %v, wantErr %v", err, tc.wantErr)
 			}

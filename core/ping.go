@@ -70,18 +70,30 @@ func probeHealthy(tool string, status int) bool {
 }
 
 // probeBodyOK validates the response body where the status alone is not
-// enough: a cargo /config.json must be valid JSON with a dl field, not an HTML
-// page returned with 200.
+// enough: a cargo /config.json must be valid JSON with a dl field, and a
+// conda-family /noarch/repodata.json must start with { (not an HTML page).
+// The conda probe therefore needs a GET; an empty HEAD body is not success.
 func probeBodyOK(tool string, body []byte) bool {
-	if tool != "cargo" {
+	switch tool {
+	case "cargo":
+		var cfg map[string]json.RawMessage
+		if json.Unmarshal(body, &cfg) != nil {
+			return false
+		}
+		_, ok := cfg["dl"]
+		return ok
+	case "conda", "mamba", "micromamba":
+		for _, b := range body {
+			switch b {
+			case ' ', '\t', '\r', '\n':
+				continue
+			}
+			return b == '{'
+		}
+		return false
+	default:
 		return true
 	}
-	var cfg map[string]json.RawMessage
-	if json.Unmarshal(body, &cfg) != nil {
-		return false
-	}
-	_, ok := cfg["dl"]
-	return ok
 }
 
 // probeAccept combines the status and body rules for one probe response.
